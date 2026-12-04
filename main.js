@@ -1,201 +1,237 @@
-// Trench Phase - Phase 9: hull damage wired in, losing is now possible
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const W = canvas.width, H = canvas.height;
-Input.bindCanvas(canvas);
+// Trench Phase - Phase 10: ripples with per-level config (speed, spawn timing)
+const Ripples = (() => {
+  const SPEED = 110;        // default speed (px/s)
+  const SPAWN_EVERY = 2.6;  // default seconds between ripples
+  const FIRST_SPAWN = 1.2;  // default delay before first ripple
+  const PACKET = 38;
+  const CORE_R = 9;         // collision radius of a ripple's core
 
-// ---------- STATES ----------
-const STATE = { MENU: 'menu', PLAY: 'play', WIN: 'win', LOSE: 'lose' };
-
-const game = {
-  state: STATE.MENU,
-  time: 0,
-  stateTime: 0,
-  level: 1,
-  rig: null,
-  ripples: null,
-  interf: null,
-  damage: null
-};
-
-function setState(next) {
-  game.state = next;
-  game.stateTime = 0;
-}
-
-function startLevel(n) {
-  game.level = n;
-  game.rig = Rig.create(180, 400, 600);
-  game.ripples = Ripples.create(game.rig);
-  game.interf = Interference.compute(game.rig);
-  game.damage = Damage.create();
-  setState(STATE.PLAY);
-}
-
-// Called by Ripples when a ripple collides with a node
-function onRippleHit(arm, strength, canceled) {
-  if (canceled) return;
-  const node = arm === 'A' ? game.rig.nodeA : game.rig.nodeB;
-  Damage.hit(game.damage, arm, strength, node.x, node.y);
-}
-
-// ---------- UPDATE ----------
-function update(dt) {
-  game.time += dt;
-  game.stateTime += dt;
-
-  if (Input.wasPressed('menu')) setState(STATE.MENU);
-  if (Input.wasPressed('restart') && game.state !== STATE.MENU) startLevel(game.level);
-
-  switch (game.state) {
-    case STATE.MENU:
-      if (Input.wasPressed('confirm') || Input.mouse.clicked) startLevel(1);
-      break;
-
-    case STATE.PLAY:
-      if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
-      Rig.update(game.rig, dt, Input.axis(), Input.mouse);
-      game.interf = Interference.compute(game.rig);
-      Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
-      Damage.update(game.damage, dt);
-
-      if (Damage.dead(game.damage)) setState(STATE.LOSE);
-      if (Input.wasPressed('testWin')) setState(STATE.WIN);
-      if (Input.wasPressed('testLose')) setState(STATE.LOSE);
-      break;
-
-    case STATE.WIN:
-    case STATE.LOSE:
-      break;
+  // ---------- PATH HELPERS ----------
+  function makePath(points) {
+    const cum = [0];
+    for (let i = 1; i < points.length; i++) {
+      const dx = points[i].x - points[i - 1].x;
+      const dy = points[i].y - points[i - 1].y;
+      cum.push(cum[i - 1] + Math.hypot(dx, dy));
+    }
+    return { pts: points, cum, len: cum[cum.length - 1] };
   }
 
-  Input.endStep();
-}
+  function pointAt(path, d) {
+    d = Math.max(0, Math.min(path.len, d));
+    let i = 1;
+    while (i < path.cum.length - 1 && path.cum[i] < d) i++;
+    const a = path.pts[i - 1], b = path.pts[i];
+    const segLen = path.cum[i] - path.cum[i - 1] || 1;
+    const f = (d - path.cum[i - 1]) / segLen;
+    const dx = (b.x - a.x) / segLen, dy = (b.y - a.y) / segLen;
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, nx: -dy, ny: dx };
+  }
 
-// ---------- RENDER ----------
-function drawBackground() {
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#0a2a3f');
-  g.addColorStop(1, '#010509');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  // ---------- SETUP ----------
+  function createChannels(rig) {
+    const vx = rig.x + rig.length / 2;
+    const vent = { x: vx, y: 100 };
+    const fork = { x: vx, y: 170 };
+    const ax = rig.nodeA.x, bx = rig.nodeB.x;
+    const endY = rig.nodeA.y - rig.nodeA.r - 4;
+    return {
+      vent, fork,
+      stem: makePath([vent, fork]),
+      armA: makePath([fork, { x: ax, y: fork.y }, { x: ax, y: endY }]),
+      armB: makePath([fork, { x: bx, y: fork.y }, { x: bx, y: endY }])
+    };
+  }
 
-  ctx.fillStyle = 'rgba(120,220,255,0.15)';
-  for (let i = 0; i < 30; i++) {
-    const x = (i * 83) % W;
-    const y = H - ((game.time * 20 + i * 47) % H);
+  // cfg (optional): { firstSpawn, spawnEvery, speed }
+  function create(rig, cfg) {
+    cfg = cfg || {};
+    return {
+      channels: createChannels(rig),
+      list: [],
+      spawnTimer: cfg.firstSpawn || FIRST_SPAWN,
+      speed: cfg.speed || SPEED,
+      spawnEvery: cfg.spawnEvery || SPAWN_EVERY,
+      flashes: { A: 0, B: 0 },
+      flashOk: { A: false, B: false },
+      amp: 1,
+      spawned: 0,
+      canceled: 0,
+      leaked: 0,
+      nextId: 1
+    };
+  }
+
+  function spawn(state) {
+    state.list.push({ id: state.nextId++, kind: 'stem', d: 0, amp: 1 });
+    state.spawned++;
+  }
+
+  // ---------- UPDATE ----------
+  // onHit(arm, strength, canceled) is called once per arm collision
+  function update(state, dt, interf, rig, onHit) {
+    state.flashes.A = Math.max(0, state.flashes.A - dt * 2);
+    state.flashes.B = Math.max(0, state.flashes.B - dt * 2);
+
+    state.amp += (interf.residual - state.amp) * Math.min(1, 10 * dt);
+
+    state.spawnTimer -= dt;
+    if (state.spawnTimer <= 0) {
+      spawn(state);
+      state.spawnTimer = state.spawnEvery;
+    }
+
+    const next = [];
+    for (const r of state.list) {
+      r.d += state.speed * dt;
+
+      if (r.kind === 'stem') {
+        if (r.d >= state.channels.stem.len) {
+          const over = r.d - state.channels.stem.len;
+          next.push({ id: r.id, kind: 'arm', arm: 'A', d: over, amp: state.amp });
+          next.push({ id: r.id, kind: 'arm', arm: 'B', d: over, amp: state.amp });
+        } else {
+          next.push(r);
+        }
+        continue;
+      }
+
+      r.amp = state.amp;
+      const path = r.arm === 'A' ? state.channels.armA : state.channels.armB;
+      const node = r.arm === 'A' ? rig.nodeA : rig.nodeB;
+      const core = pointAt(path, r.d);
+
+      // circle vs circle: ripple core against node body
+      const dx = core.x - node.x, dy = core.y - node.y;
+      const reach = node.r + CORE_R;
+      const collided = dx * dx + dy * dy <= reach * reach || r.d >= path.len;
+
+      if (collided) {
+        const ok = interf.canceled;
+        if (r.arm === 'A') {
+          if (ok) state.canceled++; else state.leaked++;
+        }
+        state.flashes[r.arm] = 1;
+        state.flashOk[r.arm] = ok;
+        if (onHit) onHit(r.arm, state.amp, ok);
+      } else {
+        next.push(r);
+      }
+    }
+    state.list = next;
+  }
+
+  // ---------- DRAWING ----------
+  function strokePath(ctx, path) {
     ctx.beginPath();
-    ctx.arc(x, y, 2 + (i % 3), 0, Math.PI * 2);
+    ctx.moveTo(path.pts[0].x, path.pts[0].y);
+    for (let i = 1; i < path.pts.length; i++) ctx.lineTo(path.pts[i].x, path.pts[i].y);
+    ctx.stroke();
+  }
+
+  function drawChannels(ctx, state, time) {
+    const c = state.channels;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const path of [c.stem, c.armA, c.armB]) {
+      ctx.strokeStyle = 'rgba(107,227,255,0.12)';
+      ctx.lineWidth = 26;
+      strokePath(ctx, path);
+      ctx.strokeStyle = '#06202f';
+      ctx.lineWidth = 16;
+      strokePath(ctx, path);
+      ctx.strokeStyle = 'rgba(47,137,173,0.6)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([2, 10]);
+      ctx.lineDashOffset = -time * 8;
+      strokePath(ctx, path);
+      ctx.setLineDash([]);
+    }
+
+    // Vent
+    const pulse = 0.5 + 0.5 * Math.sin(time * 4);
+    ctx.fillStyle = 'rgba(255,107,122,' + (0.15 + pulse * 0.15) + ')';
+    ctx.beginPath();
+    ctx.arc(c.vent.x, c.vent.y, 22 + pulse * 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3a0f18';
+    ctx.strokeStyle = '#ff6b7a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(c.vent.x, c.vent.y, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ff9aa6';
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('VENT', c.vent.x + 38, c.vent.y + 4);
+
+    // Fork marker
+    ctx.fillStyle = '#2f89ad';
+    ctx.beginPath();
+    ctx.arc(c.fork.x, c.fork.y, 7, 0, Math.PI * 2);
     ctx.fill();
   }
-}
 
-function text(str, x, y, size, color, align) {
-  ctx.fillStyle = color || '#8be9ff';
-  ctx.font = size + 'px monospace';
-  ctx.textAlign = align || 'center';
-  ctx.fillText(str, x, y);
-}
+  function drawPacket(ctx, path, r, time) {
+    const quiet = r.kind === 'arm' && r.amp <= Interference.THRESHOLD;
+    ctx.strokeStyle = quiet ? '#7dffb0' : '#ff6b7a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    let started = false;
+    for (let s = -PACKET; s <= PACKET; s += 2) {
+      const d = r.d + s;
+      if (d < 0 || d > path.len) continue;
+      const p = pointAt(path, d);
+      const env = Math.pow(Math.cos((s / PACKET) * Math.PI / 2), 2);
+      const off = r.amp * 8 * env * Math.sin(s * 0.3 - time * 7);
+      const x = p.x + p.nx * off, y = p.y + p.ny * off;
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
 
-function renderMenu() {
-  text('TRENCH PHASE', W / 2, H / 2 - 20, 40);
-  text('Chamber-Ballast Interferometer', W / 2, H / 2 + 10, 16, '#5fb8d6');
-  if (Math.floor(game.stateTime * 2) % 2 === 0) {
-    text('Press ENTER or click to dive', W / 2, H / 2 + 70, 18, '#ffffff');
+    if (r.d >= 0 && r.d <= path.len) {
+      const c = pointAt(path, r.d);
+      ctx.fillStyle = quiet
+        ? 'rgba(125,255,176,0.25)'
+        : 'rgba(255,154,166,' + (0.1 + r.amp * 0.25) + ')';
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, CORE_R, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
-}
 
-function renderHud() {
-  const rig = game.rig;
-  const p = Rig.pathLengths(rig);
-  const ch = Rig.chamberAt(rig, rig.t);
-  const high = ch.state === 'high';
+  function drawRipples(ctx, state, rig, time) {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const r of state.list) {
+      const path = r.kind === 'stem'
+        ? state.channels.stem
+        : (r.arm === 'A' ? state.channels.armA : state.channels.armB);
+      drawPacket(ctx, path, r, time);
+    }
 
-  text('SPLITTER  ' + (rig.t * 100).toFixed(1) + '%', 30, 40, 14, '#ffd36b', 'left');
-  text('Path A: ' + Math.round(p.a) + '   Path B: ' + Math.round(p.b), 30, 60, 12, '#5fb8d6', 'left');
-  text('Path difference: ' + Math.round(game.interf.delta), 30, 78, 12, '#5fb8d6', 'left');
+    // Impact rings and labels on nodes
+    for (const key of ['A', 'B']) {
+      const f = state.flashes[key];
+      if (f <= 0) continue;
+      const ok = state.flashOk[key];
+      const col = ok ? '125,255,176' : '255,107,122';
+      const n = key === 'A' ? rig.nodeA : rig.nodeB;
 
-  text('CHAMBER: ' + (high ? 'HIGH FRICTION' : 'ZERO FRICTION'), 30, 104, 14,
-       high ? '#ffb347' : '#6be3ff', 'left');
+      ctx.strokeStyle = 'rgba(' + col + ',' + f + ')';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r + (1 - f) * 50, 0, Math.PI * 2);
+      ctx.stroke();
 
-  const ready = rig.toggleCd <= 0;
-  ctx.fillStyle = '#12394d';
-  ctx.fillRect(30, 114, 120, 8);
-  ctx.fillStyle = ready ? '#7dffb0' : '#5fb8d6';
-  ctx.fillRect(30, 114, 120 * (ready ? 1 : 1 - rig.toggleCd / 0.6), 8);
-  text(ready ? 'FLIP READY [SPACE]' : 'recharging...', 160, 122, 11, '#5fb8d6', 'left');
-
-  text('RIPPLES SENT: ' + game.ripples.spawned, W - 30, 40, 14, '#ff9aa6', 'right');
-  text('CANCELED: ' + game.ripples.canceled, W - 30, 60, 12, '#7dffb0', 'right');
-  text('LEAKED: ' + game.ripples.leaked, W - 30, 78, 12, '#ff6b7a', 'right');
-
-  Damage.drawBar(ctx, game.damage, W - 230, 104, 200, 14);
-}
-
-function renderPlay() {
-  text('LEVEL ' + game.level, W / 2, 40, 20);
-  text('Abyssal Trench Vents', W / 2, 62, 12, '#5fb8d6');
-
-  // World layer shakes when the hull is hit
-  ctx.save();
-  Damage.applyShake(ctx, game.damage, game.time);
-  Ripples.drawChannels(ctx, game.ripples, game.time);
-  Rig.draw(ctx, game.rig, game.time, Input.mouse);
-  Damage.drawCracks(ctx, game.damage, game.rig);
-  Interference.drawMarkers(ctx, game.rig, game.time);
-  Interference.drawScope(ctx, game.rig, 330, 200, 300, 110, game.time);
-  Ripples.drawRipples(ctx, game.ripples, game.rig, game.time);
-  Damage.drawPopups(ctx, game.damage);
-  ctx.restore();
-
-  Damage.drawVignette(ctx, game.damage, W, H, game.time);
-  renderHud();
-
-  const m = Input.mouse;
-  ctx.strokeStyle = m.down ? '#ffffff' : '#3d7f96';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
-  ctx.stroke();
-
-  text('Park the splitter on a green marker   SPACE: flip chambers   R: restart   ESC: menu',
-       W / 2, H - 16, 12, '#3d7f96');
-}
-
-function renderWin() {
-  ctx.fillStyle = 'rgba(0,40,30,0.6)';
-  ctx.fillRect(0, 0, W, H);
-  text('RIPPLES CANCELED', W / 2, H / 2 - 10, 36, '#7dffb0');
-  text('Press R to replay', W / 2, H / 2 + 40, 16, '#ffffff');
-}
-
-function renderLose() {
-  ctx.fillStyle = 'rgba(60,0,10,0.6)';
-  ctx.fillRect(0, 0, W, H);
-  text('CRUSHED BY THE DEPTHS', W / 2, H / 2 - 10, 36, '#ff6b7a');
-  text('Ripples canceled: ' + game.ripples.canceled + '   Damage taken: ' + game.damage.taken,
-       W / 2, H / 2 + 24, 14, '#ff9aa6');
-  text('Press R to retry', W / 2, H / 2 + 56, 16, '#ffffff');
-}
-
-function render() {
-  drawBackground();
-  switch (game.state) {
-    case STATE.MENU: renderMenu(); break;
-    case STATE.PLAY: renderPlay(); break;
-    case STATE.WIN:  renderWin();  break;
-    case STATE.LOSE: renderLose(); break;
+      ctx.fillStyle = 'rgba(' + col + ',' + f + ')';
+      ctx.font = '12px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(ok ? 'CANCELED' : 'LEAK!', n.x, n.y - n.r - 18 - (1 - f) * 20);
+    }
   }
-}
 
-// ---------- FIXED TIMESTEP LOOP (60 Hz) ----------
-const STEP = 1 / 60;
-let last = performance.now(), acc = 0;
-function frame(now) {
-  acc += Math.min((now - last) / 1000, 0.1);
-  last = now;
-  while (acc >= STEP) { update(STEP); acc -= STEP; }
-  render();
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
+  return { create, update, drawChannels, drawRipples, pointAt };
+})();
