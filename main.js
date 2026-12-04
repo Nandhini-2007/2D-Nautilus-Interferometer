@@ -1,4 +1,4 @@
-// Trench Phase - Phase 4: rig added, probe removed
+// Trench Phase - Phase 5: splitter is now controllable
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -22,7 +22,6 @@ function setState(next) {
 
 function startLevel(n) {
   game.level = n;
-  // Level 1: one two-node rig near the bottom of the screen
   game.rig = Rig.create(180, 430, 600);
   setState(STATE.PLAY);
 }
@@ -41,8 +40,7 @@ function update(dt) {
       break;
 
     case STATE.PLAY:
-      Rig.update(game.rig, dt);
-      // SPACE just flashes the nodes for now (becomes the friction toggle in Phase 6)
+      Rig.update(game.rig, dt, Input.axis(), Input.mouse);
       if (Input.wasPressed('toggle')) game.rig.glow = 1;
 
       if (Input.wasPressed('testWin')) setState(STATE.WIN);
@@ -90,11 +88,19 @@ function renderMenu() {
   }
 }
 
+function renderHud() {
+  const p = Rig.pathLengths(game.rig);
+  text('SPLITTER  ' + Math.round(game.rig.t * 100) + '%', 30, 40, 14, '#ffd36b', 'left');
+  text('Path A: ' + Math.round(p.a) + '   Path B: ' + Math.round(p.b), 30, 60, 12, '#5fb8d6', 'left');
+  text('Path difference: ' + Math.round(Math.abs(p.a - p.b)), 30, 78, 12, '#5fb8d6', 'left');
+}
+
 function renderPlay() {
   text('LEVEL ' + game.level, W / 2, 40, 20);
   text('Abyssal Trench Vents', W / 2, 62, 12, '#5fb8d6');
 
   Rig.draw(ctx, game.rig, game.time, Input.mouse);
+  renderHud();
 
   // Mouse crosshair
   const m = Input.mouse;
@@ -104,7 +110,7 @@ function renderPlay() {
   ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
   ctx.stroke();
 
-  text('SPACE: flash nodes   R: restart   ESC: menu   (W/L: test win/lose)',
+  text('A/D or arrows: push splitter   Drag splitter with mouse   R: restart   ESC: menu',
        W / 2, H - 16, 12, '#3d7f96');
 }
 
