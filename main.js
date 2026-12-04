@@ -1,4 +1,4 @@
-// Trench Phase - Phase 14: moving depth gradients wired into the game
+// Trench Phase - Phase 15: gradients push the splitter and crush the hull
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -19,8 +19,9 @@ const game = {
   ripples: null,
   interf: null,
   damage: null,
-  gradients: null,   // moving depth gradients
-  zone: null,        // gradient the splitter is currently inside (or null)
+  gradients: null,
+  zone: null,                    // gradient the splitter is inside (or null)
+  push: { crush: 0, grip: 0 },   // result of the last Gradients.apply
   lvl: null,
   result: null
 };
@@ -42,6 +43,7 @@ function startLevel(id) {
   game.damage = Damage.create();
   game.gradients = Gradients.create(cfg.gradients);
   game.zone = null;
+  game.push = { crush: 0, grip: 0 };
   game.lvl = Level.create(cfg);
   game.playTime = 0;
   game.result = null;
@@ -110,12 +112,18 @@ function update(dt) {
       }
       break;
 
-    case STATE.PLAY:
+    case STATE.PLAY: {
       game.playTime += dt;
       if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
       Rig.update(game.rig, dt, Input.axis(), Input.mouse);
+
+      // Depth gradients move, then push the splitter and crush the hull
       Gradients.update(game.gradients, dt);
       game.zone = Gradients.at(game.gradients, game.rig.t);
+      const high = Rig.chamberAt(game.rig, game.rig.t).state === 'high';
+      game.push = Gradients.apply(game.rig, dt, game.zone, high);
+      Damage.crush(game.damage, dt, game.push.crush);
+
       game.interf = Interference.compute(game.rig);
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
@@ -124,6 +132,7 @@ function update(dt) {
       if (Level.won(game.lvl, game.ripples)) endLevel(true);
       else if (Damage.dead(game.damage)) endLevel(false);
       break;
+    }
 
     case STATE.WIN:
     case STATE.LOSE:
@@ -231,6 +240,12 @@ function renderHud() {
   if (game.gradients.list.length) {
     if (game.zone) {
       text('PRESSURE: ' + Math.round(game.zone.depth * 100) + '%', 30, 146, 14, '#c9b3ff', 'left');
+      text(high ? 'Current: resisted (high friction)' : 'Current: STRONG (zero friction)',
+           30, 164, 11, high ? '#ffb347' : '#6be3ff', 'left');
+      if (game.push.crush > 0) {
+        const blink = Math.floor(game.time * 6) % 2 === 0;
+        text('CRUSHING! HULL TAKING DAMAGE', 30, 184, 13, blink ? '#ff6b7a' : '#ffb3bd', 'left');
+      }
     } else {
       text('Pressure: clear', 30, 146, 12, '#5a6f8a', 'left');
     }
@@ -256,7 +271,8 @@ function renderScene() {
   Ripples.drawChannels(ctx, game.ripples, game.time);
   Gradients.draw(ctx, game.gradients, game.rig, game.time);
   Rig.draw(ctx, game.rig, game.time, Input.mouse);
-  Gradients.drawZoneRing(ctx, game.zone, Rig.splitterX(game.rig), game.rig.y, game.time);
+  Gradients.drawZoneRing(ctx, game.zone, Rig.splitterX(game.rig), game.rig.y,
+                         game.time, game.push.crush > 0);
   Damage.drawCracks(ctx, game.damage, game.rig);
   Interference.drawMarkers(ctx, game.rig, game.time);
   Interference.drawScope(ctx, game.rig, 330, 200, 300, 110, game.time);

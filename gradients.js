@@ -1,25 +1,26 @@
-// Trench Phase - Phase 14: moving crushing depth gradients
+// Trench Phase - Phase 15: gradients push the splitter and crush the hull
 const Gradients = (() => {
   const TOP = 125;      // band top (px)
   const BOTTOM = 480;   // band bottom (px)
+  const T_MIN = 0.05;   // same rail limits as rig.js
+  const T_MAX = 0.95;
+  const CRUSH_START = 0.5;  // depth at which crushing begins (inner half of band)
 
-  // Place one band for a given time. t = center position along the rail (0..1)
   function place(g, time) {
     const ang = (2 * Math.PI * time) / g.period + g.phase;
     g.t = g.center + g.range * Math.sin(ang);
-    // velocity in rail fractions per second (used by Phase 15)
+    // velocity in rail fractions per second
     g.vel = g.range * Math.cos(ang) * (2 * Math.PI) / g.period;
   }
 
-  // list = array of configs from Levels: { center, range, width, period, phase }
   function create(list) {
     const state = { time: 0, list: [] };
     for (const c of list || []) {
       const g = {
         center: c.center,
         range: c.range,
-        width: c.width,       // band width as a fraction of the rail
-        period: c.period,     // seconds for one full swing
+        width: c.width,
+        period: c.period,
         phase: c.phase || 0,
         t: c.center,
         vel: 0
@@ -36,7 +37,6 @@ const Gradients = (() => {
   }
 
   // Is rail position t inside a band? Returns { g, depth } or null.
-  // depth: 0 at the edge, 1 at the center. Deepest band wins.
   function at(state, t) {
     let best = null;
     for (const g of state.list) {
@@ -50,7 +50,30 @@ const Gradients = (() => {
     return best;
   }
 
-  // Draw AFTER the channels and BEFORE the rig so the rig stays readable on top
+  // Push the splitter. Call right AFTER Rig.update.
+  // high = true when the splitter is in a high-friction chamber.
+  // Returns { crush (0..1), grip (0..1) } so the game can apply damage and show the HUD.
+  function apply(rig, dt, zone, high) {
+    if (!zone) return { crush: 0, grip: 0 };
+
+    const g = zone.g;
+    const grip = high ? 0.3 : 1.0;                 // amber rooms resist the current
+    const away = rig.t >= g.t ? 1 : -1;            // which side of the band center
+    const target = g.vel + away * 0.12;            // ride the band + shove off the core
+
+    if (rig.grabbed) {
+      // Holding the splitter with the mouse: the band still drags it, but weakly
+      rig.t += target * zone.depth * 0.5 * grip * dt;
+    } else {
+      rig.v += (target - rig.v) * 3.5 * zone.depth * grip * dt;
+    }
+    rig.t = Math.max(T_MIN, Math.min(T_MAX, rig.t));
+
+    const crush = zone.depth > CRUSH_START ? (zone.depth - CRUSH_START) / (1 - CRUSH_START) : 0;
+    return { crush, grip };
+  }
+
+  // Draw AFTER the channels and BEFORE the rig
   function draw(ctx, state, rig, time) {
     for (const g of state.list) {
       const px = rig.x + g.t * rig.length;
@@ -58,7 +81,6 @@ const Gradients = (() => {
       const x0 = px - w / 2, x1 = px + w / 2;
       const h = BOTTOM - TOP;
 
-      // soft pressure body
       const grad = ctx.createLinearGradient(x0, 0, x1, 0);
       grad.addColorStop(0, 'rgba(120,80,255,0)');
       grad.addColorStop(0.5, 'rgba(70,30,170,0.5)');
@@ -66,7 +88,11 @@ const Gradients = (() => {
       ctx.fillStyle = grad;
       ctx.fillRect(x0, TOP, w, h);
 
-      // crushing chevrons falling downward, clipped to the band
+      // darker crush core (the inner half where hull damage happens)
+      const cw = w * (1 - CRUSH_START);
+      ctx.fillStyle = 'rgba(40,10,110,0.35)';
+      ctx.fillRect(px - cw / 2, TOP, cw, h);
+
       ctx.save();
       ctx.beginPath();
       ctx.rect(x0, TOP, w, h);
@@ -88,7 +114,6 @@ const Gradients = (() => {
       }
       ctx.restore();
 
-      // dashed warning edges
       ctx.strokeStyle = 'rgba(170,130,255,0.7)';
       ctx.lineWidth = 2;
       ctx.setLineDash([8, 8]);
@@ -99,24 +124,26 @@ const Gradients = (() => {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // label with a motion arrow
       ctx.fillStyle = '#c9b3ff';
       ctx.font = '11px monospace';
       ctx.textAlign = 'center';
-      const arrow = g.vel > 0.005 ? ' >>' : g.vel < -0.005 ? '<< ' : '';
-      ctx.fillText(arrow.startsWith('<') ? '<< DEPTH GRADIENT' : 'DEPTH GRADIENT' + arrow, px, TOP - 8);
+      const label = g.vel > 0.005 ? 'DEPTH GRADIENT >>'
+                  : g.vel < -0.005 ? '<< DEPTH GRADIENT' : 'DEPTH GRADIENT';
+      ctx.fillText(label, px, TOP - 8);
     }
   }
 
-  // Violet ring around the splitter while it is inside a band
-  function drawZoneRing(ctx, zone, sx, sy, time) {
+  // Ring around the splitter: violet in a band, red and pulsing when crushing
+  function drawZoneRing(ctx, zone, sx, sy, time, crushing) {
     if (!zone) return;
-    ctx.strokeStyle = 'rgba(190,150,255,' + (0.5 + 0.4 * zone.depth) + ')';
-    ctx.lineWidth = 3;
+    const col = crushing ? '255,90,110' : '190,150,255';
+    ctx.strokeStyle = 'rgba(' + col + ',' + (0.5 + 0.4 * zone.depth) + ')';
+    ctx.lineWidth = crushing ? 4 : 3;
+    const r = 40 - zone.depth * 6 + Math.sin(time * (crushing ? 18 : 10)) * 2;
     ctx.beginPath();
-    ctx.arc(sx, sy, 40 - zone.depth * 6 + Math.sin(time * 10) * 2, 0, Math.PI * 2);
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  return { create, update, at, draw, drawZoneRing };
+  return { create, update, at, apply, draw, drawZoneRing };
 })();

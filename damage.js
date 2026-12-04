@@ -1,23 +1,24 @@
-// Trench Phase - Phase 9: hull, damage, and hit feedback
+// Trench Phase - Phase 15: hull, damage, hit feedback, and pressure crush
 const Damage = (() => {
   const MAX_HP = 100;
+  const CRUSH_RATE = 8;   // hull points per second at full crush
 
-  // Fixed crack angles (radians) so cracks don't flicker
   const CRACK_ANGLES = [0.4, 2.1, 3.6, 5.0, 1.2, 4.4];
 
   function create() {
     return {
       hp: MAX_HP,
       max: MAX_HP,
-      hurt: 0,      // red vignette strength
-      shake: 0,     // screen shake strength
+      hurt: 0,
+      shake: 0,
       nodeHurt: { A: 0, B: 0 },
-      popups: [],   // floating damage numbers
-      taken: 0
+      popups: [],
+      taken: 0,
+      crushAcc: 0     // fractional crush damage waiting to become whole points
     };
   }
 
-  // arm = 'A' or 'B', strength = leftover wave strength (0..1), x/y = node position
+  // Damage from a leaked ripple hitting a node
   function hit(d, arm, strength, x, y) {
     const dmg = Math.round(4 + 8 * strength);
     d.hp = Math.max(0, d.hp - dmg);
@@ -27,6 +28,20 @@ const Damage = (() => {
     d.nodeHurt[arm] = 1;
     d.popups.push({ x, y: y - 40, text: '-' + dmg, life: 1 });
     return dmg;
+  }
+
+  // Slow damage from a depth gradient. level = 0..1 (how deep in the crush core)
+  function crush(d, dt, level) {
+    if (level <= 0) return;
+    d.crushAcc += CRUSH_RATE * level * dt;
+    const whole = Math.floor(d.crushAcc);
+    if (whole >= 1) {
+      d.crushAcc -= whole;
+      const dmg = Math.min(whole, d.hp);
+      d.hp -= dmg;
+      d.taken += dmg;
+    }
+    d.hurt = Math.max(d.hurt, 0.35 * level);   // gentle red edge, no screen shake
   }
 
   function update(d, dt) {
@@ -40,7 +55,6 @@ const Damage = (() => {
 
   function dead(d) { return d.hp <= 0; }
 
-  // Call between ctx.save() and ctx.restore()
   function applyShake(ctx, d, time) {
     if (d.shake > 0) {
       ctx.translate(Math.sin(time * 90) * 7 * d.shake, Math.cos(time * 77) * 7 * d.shake);
@@ -49,25 +63,25 @@ const Damage = (() => {
 
   function drawCracks(ctx, d, rig) {
     const frac = 1 - d.hp / d.max;
-    if (frac < 0.15) return;
-    const count = Math.min(CRACK_ANGLES.length, Math.ceil(frac * CRACK_ANGLES.length));
-    for (const n of [rig.nodeA, rig.nodeB]) {
-      ctx.strokeStyle = 'rgba(255,107,122,0.9)';
-      ctx.lineWidth = 2;
-      for (let i = 0; i < count; i++) {
-        const a = CRACK_ANGLES[i];
-        const x0 = n.x + Math.cos(a) * n.r;
-        const y0 = n.y + Math.sin(a) * n.r;
-        const x1 = n.x + Math.cos(a + 0.25) * (n.r * 0.35);
-        const y1 = n.y + Math.sin(a + 0.25) * (n.r * 0.35);
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo((x0 + x1) / 2 + 3, (y0 + y1) / 2 - 3);
-        ctx.lineTo(x1, y1);
-        ctx.stroke();
+    if (frac >= 0.15) {
+      const count = Math.min(CRACK_ANGLES.length, Math.ceil(frac * CRACK_ANGLES.length));
+      for (const n of [rig.nodeA, rig.nodeB]) {
+        ctx.strokeStyle = 'rgba(255,107,122,0.9)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < count; i++) {
+          const a = CRACK_ANGLES[i];
+          const x0 = n.x + Math.cos(a) * n.r;
+          const y0 = n.y + Math.sin(a) * n.r;
+          const x1 = n.x + Math.cos(a + 0.25) * (n.r * 0.35);
+          const y1 = n.y + Math.sin(a + 0.25) * (n.r * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo((x0 + x1) / 2 + 3, (y0 + y1) / 2 - 3);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
       }
     }
-    // red flash on a node that was just hit
     for (const key of ['A', 'B']) {
       const f = d.nodeHurt[key];
       if (f <= 0) continue;
@@ -114,5 +128,8 @@ const Damage = (() => {
     ctx.fillText('HULL ' + d.hp + '/' + d.max, x + w, y - 5);
   }
 
-  return { create, hit, update, dead, applyShake, drawCracks, drawPopups, drawVignette, drawBar };
+  return {
+    create, hit, crush, update, dead,
+    applyShake, drawCracks, drawPopups, drawVignette, drawBar
+  };
 })();
