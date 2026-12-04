@@ -1,4 +1,4 @@
-// Trench Phase - Phase 13: all level configs live here as plain data
+// Trench Phase - Phase 14: Level 2 now has moving depth gradients
 const Levels = (() => {
   const LIST = [
     {
@@ -6,11 +6,11 @@ const Levels = (() => {
       name: 'Abyssal Trench Vents',
       goal: 'Cancel 6 ripples to seal the vent',
       winText: 'VENT SEALED',
-      target: 6,                                   // ripples to cancel
-      tutorial: true,                              // show step-by-step hints
+      target: 6,
+      tutorial: true,
       rig: { x: 180, y: 400, length: 600, startT: 0.20 },
       ripples: { firstSpawn: 4.0, spawnEvery: 4.0, speed: 90 },
-      stars: { three: 70, two: 40 },               // hull needed for 3 / 2 stars
+      stars: { three: 70, two: 40 },
       gradients: []                                // none in Level 1
     },
     {
@@ -23,7 +23,11 @@ const Levels = (() => {
       rig: { x: 180, y: 400, length: 600, startT: 0.50 },
       ripples: { firstSpawn: 3.0, spawnEvery: 2.8, speed: 115 },
       stars: { three: 60, two: 30 },
-      gradients: []                                // Phase 14 fills this in
+      // center/range/width are fractions of the rail; period is seconds per swing
+      gradients: [
+        { center: 0.30, range: 0.18, width: 0.14, period: 7, phase: 0 },
+        { center: 0.70, range: 0.18, width: 0.14, period: 7, phase: Math.PI }
+      ]
     }
   ];
 

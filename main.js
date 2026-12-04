@@ -1,4 +1,4 @@
-// Trench Phase - Phase 13: levels loaded from data, level select menu
+// Trench Phase - Phase 14: moving depth gradients wired into the game
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -14,11 +14,13 @@ const game = {
   playTime: 0,
   flash: 0,
   level: 1,
-  cfg: null,       // active level config from Levels
+  cfg: null,
   rig: null,
   ripples: null,
   interf: null,
   damage: null,
+  gradients: null,   // moving depth gradients
+  zone: null,        // gradient the splitter is currently inside (or null)
   lvl: null,
   result: null
 };
@@ -38,6 +40,8 @@ function startLevel(id) {
   game.ripples = Ripples.create(game.rig, cfg.ripples);
   game.interf = Interference.compute(game.rig);
   game.damage = Damage.create();
+  game.gradients = Gradients.create(cfg.gradients);
+  game.zone = null;
   game.lvl = Level.create(cfg);
   game.playTime = 0;
   game.result = null;
@@ -110,6 +114,8 @@ function update(dt) {
       game.playTime += dt;
       if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
       Rig.update(game.rig, dt, Input.axis(), Input.mouse);
+      Gradients.update(game.gradients, dt);
+      game.zone = Gradients.at(game.gradients, game.rig.t);
       game.interf = Interference.compute(game.rig);
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
@@ -193,7 +199,6 @@ function renderMenu() {
     text('Click a level, or press ENTER for Level 1', W / 2, 420, 15, '#ffffff');
   }
 
-  // menu cursor
   const m = Input.mouse;
   ctx.strokeStyle = '#3d7f96';
   ctx.lineWidth = 2;
@@ -222,6 +227,15 @@ function renderHud() {
   ctx.fillRect(30, 114, 120 * (ready ? 1 : 1 - rig.toggleCd / 0.6), 8);
   text(ready ? 'FLIP READY [SPACE]' : 'recharging...', 160, 122, 11, '#5fb8d6', 'left');
 
+  // Pressure readout (only on levels that have gradients)
+  if (game.gradients.list.length) {
+    if (game.zone) {
+      text('PRESSURE: ' + Math.round(game.zone.depth * 100) + '%', 30, 146, 14, '#c9b3ff', 'left');
+    } else {
+      text('Pressure: clear', 30, 146, 12, '#5a6f8a', 'left');
+    }
+  }
+
   text('RIPPLES SENT: ' + game.ripples.spawned, W - 30, 40, 14, '#ff9aa6', 'right');
   text('CANCELED: ' + game.ripples.canceled, W - 30, 60, 12, '#7dffb0', 'right');
   text('LEAKED: ' + game.ripples.leaked, W - 30, 78, 12, '#ff6b7a', 'right');
@@ -231,15 +245,18 @@ function renderHud() {
 
 // Whole game scene. Also drawn (frozen) behind the win/lose panel.
 function renderScene() {
-  const gradients = game.cfg.gradients.length ? game.cfg.gradients.length + ' active' : 'none';
+  const n = game.cfg.gradients.length;
   text('LEVEL ' + game.level, W / 2, 34, 20);
-  text(game.cfg.name + '  |  Depth gradients: ' + gradients, W / 2, 52, 12, '#5fb8d6');
+  text(game.cfg.name + '  |  Depth gradients: ' + (n ? n + ' active' : 'none'),
+       W / 2, 52, 12, '#5fb8d6');
   Level.drawProgress(ctx, game.lvl, game.ripples, W / 2, 62);
 
   ctx.save();
   Damage.applyShake(ctx, game.damage, game.time);
   Ripples.drawChannels(ctx, game.ripples, game.time);
+  Gradients.draw(ctx, game.gradients, game.rig, game.time);
   Rig.draw(ctx, game.rig, game.time, Input.mouse);
+  Gradients.drawZoneRing(ctx, game.zone, Rig.splitterX(game.rig), game.rig.y, game.time);
   Damage.drawCracks(ctx, game.damage, game.rig);
   Interference.drawMarkers(ctx, game.rig, game.time);
   Interference.drawScope(ctx, game.rig, 330, 200, 300, 110, game.time);
