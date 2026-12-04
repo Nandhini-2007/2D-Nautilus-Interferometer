@@ -1,4 +1,4 @@
-// Trench Phase - Phase 3: uses the Input module
+// Trench Phase - Phase 4: rig added, probe removed
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -11,11 +11,9 @@ const game = {
   state: STATE.MENU,
   time: 0,
   stateTime: 0,
-  level: 1
+  level: 1,
+  rig: null
 };
-
-// Temporary input test object (removed in Phase 4)
-const probe = { x: W / 2, y: H / 2, speed: 260, friction: false };
 
 function setState(next) {
   game.state = next;
@@ -24,8 +22,8 @@ function setState(next) {
 
 function startLevel(n) {
   game.level = n;
-  probe.x = W / 2;
-  probe.friction = false;
+  // Level 1: one two-node rig near the bottom of the screen
+  game.rig = Rig.create(180, 430, 600);
   setState(STATE.PLAY);
 }
 
@@ -34,7 +32,6 @@ function update(dt) {
   game.time += dt;
   game.stateTime += dt;
 
-  // Global actions
   if (Input.wasPressed('menu')) setState(STATE.MENU);
   if (Input.wasPressed('restart') && game.state !== STATE.MENU) startLevel(game.level);
 
@@ -44,18 +41,10 @@ function update(dt) {
       break;
 
     case STATE.PLAY:
-      // Keyboard: A/D or arrows move the probe
-      probe.x += Input.axis() * probe.speed * dt;
-      // Mouse: hold left button to pull the probe toward the cursor
-      if (Input.mouse.down) {
-        probe.x += (Input.mouse.x - probe.x) * 6 * dt;
-      }
-      // Space / Shift toggles a flag (becomes the friction chamber later)
-      if (Input.wasPressed('toggle')) probe.friction = !probe.friction;
-      // Clamp to screen
-      probe.x = Math.max(40, Math.min(W - 40, probe.x));
+      Rig.update(game.rig, dt);
+      // SPACE just flashes the nodes for now (becomes the friction toggle in Phase 6)
+      if (Input.wasPressed('toggle')) game.rig.glow = 1;
 
-      // Debug win/lose
       if (Input.wasPressed('testWin')) setState(STATE.WIN);
       if (Input.wasPressed('testLose')) setState(STATE.LOSE);
       break;
@@ -65,7 +54,7 @@ function update(dt) {
       break;
   }
 
-  Input.endStep(); // always last
+  Input.endStep();
 }
 
 // ---------- RENDER ----------
@@ -103,25 +92,20 @@ function renderMenu() {
 
 function renderPlay() {
   text('LEVEL ' + game.level, W / 2, 40, 20);
+  text('Abyssal Trench Vents', W / 2, 62, 12, '#5fb8d6');
 
-  // Probe: cyan when friction off, amber when on
-  ctx.fillStyle = probe.friction ? '#ffb347' : '#6be3ff';
-  ctx.beginPath();
-  ctx.arc(probe.x, probe.y, 18, 0, Math.PI * 2);
-  ctx.fill();
+  Rig.draw(ctx, game.rig, game.time, Input.mouse);
 
   // Mouse crosshair
   const m = Input.mouse;
   ctx.strokeStyle = m.down ? '#ffffff' : '#3d7f96';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(m.x, m.y, 10, 0, Math.PI * 2);
-  ctx.moveTo(m.x - 16, m.y); ctx.lineTo(m.x + 16, m.y);
-  ctx.moveTo(m.x, m.y - 16); ctx.lineTo(m.x, m.y + 16);
+  ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
   ctx.stroke();
 
-  text('A/D or arrows: move   Hold mouse: pull   SPACE: toggle   R: restart   ESC: menu',
-       W / 2, H - 20, 12, '#3d7f96');
+  text('SPACE: flash nodes   R: restart   ESC: menu   (W/L: test win/lose)',
+       W / 2, H - 16, 12, '#3d7f96');
 }
 
 function renderWin() {
