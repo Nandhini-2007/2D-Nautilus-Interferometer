@@ -1,17 +1,21 @@
-// Trench Phase - Phase 2: game state machine
+// Trench Phase - Phase 3: uses the Input module
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
+Input.bindCanvas(canvas);
 
 // ---------- STATES ----------
 const STATE = { MENU: 'menu', PLAY: 'play', WIN: 'win', LOSE: 'lose' };
 
 const game = {
   state: STATE.MENU,
-  time: 0,        // total time running
-  stateTime: 0,   // time since current state began
+  time: 0,
+  stateTime: 0,
   level: 1
 };
+
+// Temporary input test object (removed in Phase 4)
+const probe = { x: W / 2, y: H / 2, speed: 260, friction: false };
 
 function setState(next) {
   game.state = next;
@@ -20,32 +24,48 @@ function setState(next) {
 
 function startLevel(n) {
   game.level = n;
+  probe.x = W / 2;
+  probe.friction = false;
   setState(STATE.PLAY);
 }
-
-// ---------- TEMPORARY TEST KEYS (replaced by real input in Phase 3) ----------
-window.addEventListener('keydown', (e) => {
-  const k = e.key.toLowerCase();
-  if (game.state === STATE.MENU && k === 'enter') startLevel(1);
-  else if (game.state === STATE.PLAY) {
-    if (k === 'w') setState(STATE.WIN);   // test win
-    if (k === 'l') setState(STATE.LOSE);  // test lose
-  }
-  if (k === 'r' && game.state !== STATE.MENU) startLevel(game.level); // instant restart
-  if (k === 'escape') setState(STATE.MENU);
-});
 
 // ---------- UPDATE ----------
 function update(dt) {
   game.time += dt;
   game.stateTime += dt;
 
+  // Global actions
+  if (Input.wasPressed('menu')) setState(STATE.MENU);
+  if (Input.wasPressed('restart') && game.state !== STATE.MENU) startLevel(game.level);
+
   switch (game.state) {
-    case STATE.MENU: break;
-    case STATE.PLAY: break; // gameplay goes here in later phases
-    case STATE.WIN:  break;
-    case STATE.LOSE: break;
+    case STATE.MENU:
+      if (Input.wasPressed('confirm') || Input.mouse.clicked) startLevel(1);
+      break;
+
+    case STATE.PLAY:
+      // Keyboard: A/D or arrows move the probe
+      probe.x += Input.axis() * probe.speed * dt;
+      // Mouse: hold left button to pull the probe toward the cursor
+      if (Input.mouse.down) {
+        probe.x += (Input.mouse.x - probe.x) * 6 * dt;
+      }
+      // Space / Shift toggles a flag (becomes the friction chamber later)
+      if (Input.wasPressed('toggle')) probe.friction = !probe.friction;
+      // Clamp to screen
+      probe.x = Math.max(40, Math.min(W - 40, probe.x));
+
+      // Debug win/lose
+      if (Input.wasPressed('testWin')) setState(STATE.WIN);
+      if (Input.wasPressed('testLose')) setState(STATE.LOSE);
+      break;
+
+    case STATE.WIN:
+    case STATE.LOSE:
+      break;
   }
+
+  Input.endStep(); // always last
 }
 
 // ---------- RENDER ----------
@@ -66,26 +86,42 @@ function drawBackground() {
   }
 }
 
-function text(str, x, y, size, color) {
+function text(str, x, y, size, color, align) {
   ctx.fillStyle = color || '#8be9ff';
   ctx.font = size + 'px monospace';
-  ctx.textAlign = 'center';
+  ctx.textAlign = align || 'center';
   ctx.fillText(str, x, y);
 }
 
 function renderMenu() {
   text('TRENCH PHASE', W / 2, H / 2 - 20, 40);
   text('Chamber-Ballast Interferometer', W / 2, H / 2 + 10, 16, '#5fb8d6');
-  // blinking prompt
   if (Math.floor(game.stateTime * 2) % 2 === 0) {
-    text('Press ENTER to dive', W / 2, H / 2 + 70, 18, '#ffffff');
+    text('Press ENTER or click to dive', W / 2, H / 2 + 70, 18, '#ffffff');
   }
 }
 
 function renderPlay() {
   text('LEVEL ' + game.level, W / 2, 40, 20);
-  text('Gameplay goes here', W / 2, H / 2, 16, '#5fb8d6');
-  text('[W] test win   [L] test lose   [R] restart   [ESC] menu', W / 2, H - 20, 12, '#3d7f96');
+
+  // Probe: cyan when friction off, amber when on
+  ctx.fillStyle = probe.friction ? '#ffb347' : '#6be3ff';
+  ctx.beginPath();
+  ctx.arc(probe.x, probe.y, 18, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Mouse crosshair
+  const m = Input.mouse;
+  ctx.strokeStyle = m.down ? '#ffffff' : '#3d7f96';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(m.x, m.y, 10, 0, Math.PI * 2);
+  ctx.moveTo(m.x - 16, m.y); ctx.lineTo(m.x + 16, m.y);
+  ctx.moveTo(m.x, m.y - 16); ctx.lineTo(m.x, m.y + 16);
+  ctx.stroke();
+
+  text('A/D or arrows: move   Hold mouse: pull   SPACE: toggle   R: restart   ESC: menu',
+       W / 2, H - 20, 12, '#3d7f96');
 }
 
 function renderWin() {
