@@ -1,4 +1,4 @@
-// Trench Phase - Phase 5: splitter is now controllable
+// Trench Phase - Phase 7: ripples wired into the game
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -12,7 +12,8 @@ const game = {
   time: 0,
   stateTime: 0,
   level: 1,
-  rig: null
+  rig: null,
+  ripples: null
 };
 
 function setState(next) {
@@ -22,7 +23,8 @@ function setState(next) {
 
 function startLevel(n) {
   game.level = n;
-  game.rig = Rig.create(180, 430, 600);
+  game.rig = Rig.create(180, 400, 600);
+  game.ripples = Ripples.create(game.rig);
   setState(STATE.PLAY);
 }
 
@@ -40,8 +42,9 @@ function update(dt) {
       break;
 
     case STATE.PLAY:
+      if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
       Rig.update(game.rig, dt, Input.axis(), Input.mouse);
-      if (Input.wasPressed('toggle')) game.rig.glow = 1;
+      Ripples.update(game.ripples, dt);
 
       if (Input.wasPressed('testWin')) setState(STATE.WIN);
       if (Input.wasPressed('testLose')) setState(STATE.LOSE);
@@ -89,20 +92,39 @@ function renderMenu() {
 }
 
 function renderHud() {
-  const p = Rig.pathLengths(game.rig);
-  text('SPLITTER  ' + Math.round(game.rig.t * 100) + '%', 30, 40, 14, '#ffd36b', 'left');
+  const rig = game.rig;
+  const p = Rig.pathLengths(rig);
+  const ch = Rig.chamberAt(rig, rig.t);
+  const high = ch.state === 'high';
+
+  text('SPLITTER  ' + Math.round(rig.t * 100) + '%', 30, 40, 14, '#ffd36b', 'left');
   text('Path A: ' + Math.round(p.a) + '   Path B: ' + Math.round(p.b), 30, 60, 12, '#5fb8d6', 'left');
   text('Path difference: ' + Math.round(Math.abs(p.a - p.b)), 30, 78, 12, '#5fb8d6', 'left');
+
+  text('CHAMBER: ' + (high ? 'HIGH FRICTION' : 'ZERO FRICTION'), 30, 104, 14,
+       high ? '#ffb347' : '#6be3ff', 'left');
+
+  const ready = rig.toggleCd <= 0;
+  ctx.fillStyle = '#12394d';
+  ctx.fillRect(30, 114, 120, 8);
+  ctx.fillStyle = ready ? '#7dffb0' : '#5fb8d6';
+  ctx.fillRect(30, 114, 120 * (ready ? 1 : 1 - rig.toggleCd / 0.6), 8);
+  text(ready ? 'FLIP READY [SPACE]' : 'recharging...', 160, 122, 11, '#5fb8d6', 'left');
+
+  // Ripple counters (right side)
+  text('RIPPLES SENT: ' + game.ripples.spawned, W - 30, 40, 14, '#ff9aa6', 'right');
+  text('REACHED NODES: ' + game.ripples.arrived, W - 30, 60, 12, '#ff6b7a', 'right');
 }
 
 function renderPlay() {
   text('LEVEL ' + game.level, W / 2, 40, 20);
   text('Abyssal Trench Vents', W / 2, 62, 12, '#5fb8d6');
 
+  Ripples.drawChannels(ctx, game.ripples, game.time);
   Rig.draw(ctx, game.rig, game.time, Input.mouse);
+  Ripples.drawRipples(ctx, game.ripples, game.rig, game.time);
   renderHud();
 
-  // Mouse crosshair
   const m = Input.mouse;
   ctx.strokeStyle = m.down ? '#ffffff' : '#3d7f96';
   ctx.lineWidth = 2;
@@ -110,7 +132,7 @@ function renderPlay() {
   ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
   ctx.stroke();
 
-  text('A/D or arrows: push splitter   Drag splitter with mouse   R: restart   ESC: menu',
+  text('A/D or arrows: push   Drag splitter   SPACE: flip chambers   R: restart   ESC: menu',
        W / 2, H - 16, 12, '#3d7f96');
 }
 
