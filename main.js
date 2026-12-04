@@ -1,4 +1,4 @@
-// Trench Phase - Phase 7: ripples wired into the game
+// Trench Phase - Phase 8: interference wired in
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -13,7 +13,8 @@ const game = {
   stateTime: 0,
   level: 1,
   rig: null,
-  ripples: null
+  ripples: null,
+  interf: null
 };
 
 function setState(next) {
@@ -25,6 +26,7 @@ function startLevel(n) {
   game.level = n;
   game.rig = Rig.create(180, 400, 600);
   game.ripples = Ripples.create(game.rig);
+  game.interf = Interference.compute(game.rig);
   setState(STATE.PLAY);
 }
 
@@ -44,7 +46,8 @@ function update(dt) {
     case STATE.PLAY:
       if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
       Rig.update(game.rig, dt, Input.axis(), Input.mouse);
-      Ripples.update(game.ripples, dt);
+      game.interf = Interference.compute(game.rig);
+      Ripples.update(game.ripples, dt, game.interf);
 
       if (Input.wasPressed('testWin')) setState(STATE.WIN);
       if (Input.wasPressed('testLose')) setState(STATE.LOSE);
@@ -97,9 +100,9 @@ function renderHud() {
   const ch = Rig.chamberAt(rig, rig.t);
   const high = ch.state === 'high';
 
-  text('SPLITTER  ' + Math.round(rig.t * 100) + '%', 30, 40, 14, '#ffd36b', 'left');
+  text('SPLITTER  ' + (rig.t * 100).toFixed(1) + '%', 30, 40, 14, '#ffd36b', 'left');
   text('Path A: ' + Math.round(p.a) + '   Path B: ' + Math.round(p.b), 30, 60, 12, '#5fb8d6', 'left');
-  text('Path difference: ' + Math.round(Math.abs(p.a - p.b)), 30, 78, 12, '#5fb8d6', 'left');
+  text('Path difference: ' + Math.round(game.interf.delta), 30, 78, 12, '#5fb8d6', 'left');
 
   text('CHAMBER: ' + (high ? 'HIGH FRICTION' : 'ZERO FRICTION'), 30, 104, 14,
        high ? '#ffb347' : '#6be3ff', 'left');
@@ -113,7 +116,8 @@ function renderHud() {
 
   // Ripple counters (right side)
   text('RIPPLES SENT: ' + game.ripples.spawned, W - 30, 40, 14, '#ff9aa6', 'right');
-  text('REACHED NODES: ' + game.ripples.arrived, W - 30, 60, 12, '#ff6b7a', 'right');
+  text('CANCELED: ' + game.ripples.canceled, W - 30, 60, 12, '#7dffb0', 'right');
+  text('LEAKED: ' + game.ripples.leaked, W - 30, 78, 12, '#ff6b7a', 'right');
 }
 
 function renderPlay() {
@@ -122,6 +126,8 @@ function renderPlay() {
 
   Ripples.drawChannels(ctx, game.ripples, game.time);
   Rig.draw(ctx, game.rig, game.time, Input.mouse);
+  Interference.drawMarkers(ctx, game.rig, game.time);
+  Interference.drawScope(ctx, game.rig, 330, 200, 300, 110, game.time);
   Ripples.drawRipples(ctx, game.ripples, game.rig, game.time);
   renderHud();
 
@@ -132,7 +138,7 @@ function renderPlay() {
   ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
   ctx.stroke();
 
-  text('A/D or arrows: push   Drag splitter   SPACE: flip chambers   R: restart   ESC: menu',
+  text('Park the splitter on a green marker   SPACE: flip chambers   R: restart   ESC: menu',
        W / 2, H - 16, 12, '#3d7f96');
 }
 
