@@ -1,4 +1,4 @@
-// Trench Phase - Phase 11: polished end screens, frozen scene, instant restart
+// Trench Phase - Phase 13: levels loaded from data, level select menu
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -11,15 +11,16 @@ const game = {
   state: STATE.MENU,
   time: 0,
   stateTime: 0,
-  playTime: 0,     // seconds spent in the current run
-  flash: 0,        // restart flash strength
+  playTime: 0,
+  flash: 0,
   level: 1,
+  cfg: null,       // active level config from Levels
   rig: null,
   ripples: null,
   interf: null,
   damage: null,
   lvl: null,
-  result: null     // filled when a run ends
+  result: null
 };
 
 function setState(next) {
@@ -27,15 +28,17 @@ function setState(next) {
   game.stateTime = 0;
 }
 
-function startLevel(n) {
-  game.level = n;
-  const cfg = Level1.CFG;
-  game.rig = Rig.create(180, 400, 600);
-  game.rig.t = cfg.startT;
-  game.ripples = Ripples.create(game.rig, cfg);
+function startLevel(id) {
+  const cfg = Levels.get(id);
+  if (!cfg) return;
+  game.level = id;
+  game.cfg = cfg;
+  game.rig = Rig.create(cfg.rig.x, cfg.rig.y, cfg.rig.length);
+  game.rig.t = cfg.rig.startT;
+  game.ripples = Ripples.create(game.rig, cfg.ripples);
   game.interf = Interference.compute(game.rig);
   game.damage = Damage.create();
-  game.lvl = Level1.create();
+  game.lvl = Level.create(cfg);
   game.playTime = 0;
   game.result = null;
   game.flash = 1;
@@ -43,10 +46,10 @@ function startLevel(n) {
 }
 
 function calcStars(hp) {
-  return hp >= 70 ? 3 : hp >= 40 ? 2 : 1;
+  const s = game.cfg.stars;
+  return hp >= s.three ? 3 : hp >= s.two ? 2 : 1;
 }
 
-// Called once when a run ends
 function endLevel(won) {
   const hp = game.damage.hp;
   const stars = won ? calcStars(hp) : 0;
@@ -57,6 +60,7 @@ function endLevel(won) {
     canceled: game.ripples.canceled,
     leaked: game.ripples.leaked,
     time: game.playTime,
+    hasNext: game.level < Levels.count(),
     newBest: won ? Screens.saveBest(game.level, stars, hp) : false
   };
   setState(won ? STATE.WIN : STATE.LOSE);
@@ -68,6 +72,19 @@ function onRippleHit(arm, strength, canceled) {
   Damage.hit(game.damage, arm, strength, node.x, node.y);
 }
 
+// ---------- MENU BUTTONS ----------
+function menuButtons() {
+  const best = Screens.loadBest();
+  return [
+    { id: 1, x: W / 2 - 210, y: 300, w: 190, h: 64, unlocked: true,  best: best[1] },
+    { id: 2, x: W / 2 + 20,  y: 300, w: 190, h: 64, unlocked: !!best[1], best: best[2] }
+  ];
+}
+
+function inside(b, p) {
+  return p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+}
+
 // ---------- UPDATE ----------
 function update(dt) {
   game.time += dt;
@@ -76,12 +93,17 @@ function update(dt) {
 
   if (Input.wasPressed('menu')) setState(STATE.MENU);
 
-  // R restarts instantly from play, win, or lose
+  // R restarts the current level instantly (play, win, or lose)
   if (Input.wasPressed('restart') && game.state !== STATE.MENU) startLevel(game.level);
 
   switch (game.state) {
     case STATE.MENU:
-      if (Input.wasPressed('confirm') || Input.mouse.clicked) startLevel(1);
+      if (Input.wasPressed('confirm')) startLevel(1);
+      if (Input.mouse.clicked) {
+        for (const b of menuButtons()) {
+          if (b.unlocked && inside(b, Input.mouse)) startLevel(b.id);
+        }
+      }
       break;
 
     case STATE.PLAY:
@@ -91,18 +113,23 @@ function update(dt) {
       game.interf = Interference.compute(game.rig);
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
-      Level1.update(game.lvl, game.rig);
+      Level.update(game.lvl, game.rig);
 
-      if (Level1.won(game.ripples)) endLevel(true);
+      if (Level.won(game.lvl, game.ripples)) endLevel(true);
       else if (Damage.dead(game.damage)) endLevel(false);
       break;
 
     case STATE.WIN:
     case STATE.LOSE:
-      Damage.update(game.damage, dt); // let shake and popups fade out
+      Damage.update(game.damage, dt);
       if (game.stateTime >= Screens.ACCEPT_DELAY &&
           (Input.wasPressed('confirm') || Input.mouse.clicked)) {
-        startLevel(game.level);
+        if (game.state === STATE.WIN) {
+          if (game.result.hasNext) startLevel(game.level + 1);
+          else setState(STATE.MENU);
+        } else {
+          startLevel(game.level);
+        }
       }
       break;
   }
@@ -136,18 +163,43 @@ function text(str, x, y, size, color, align) {
 }
 
 function renderMenu() {
-  text('TRENCH PHASE', W / 2, H / 2 - 20, 40);
-  text('Chamber-Ballast Interferometer', W / 2, H / 2 + 10, 16, '#5fb8d6');
+  text('TRENCH PHASE', W / 2, 150, 44);
+  text('Chamber-Ballast Interferometer', W / 2, 182, 16, '#5fb8d6');
+  text('Choose a dive', W / 2, 270, 16, '#ffffff');
 
-  const best = Screens.loadBest()[1];
-  if (best) {
-    text('Level 1 best: ' + best.stars + '/3 stars   hull ' + best.hp,
-         W / 2, H / 2 + 40, 13, '#ffd36b');
+  for (const b of menuButtons()) {
+    const cfg = Levels.get(b.id);
+    const hover = b.unlocked && inside(b, Input.mouse);
+
+    ctx.fillStyle = b.unlocked ? (hover ? 'rgba(107,227,255,0.28)' : 'rgba(107,227,255,0.12)')
+                               : 'rgba(60,70,80,0.25)';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = b.unlocked ? (hover ? '#ffffff' : '#6be3ff') : '#3a4650';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+    const cx = b.x + b.w / 2;
+    text('LEVEL ' + b.id, cx, b.y + 24, 18, b.unlocked ? '#8be9ff' : '#5a6772');
+    if (b.unlocked) {
+      text(cfg.name, cx, b.y + 42, 11, '#5fb8d6');
+      const stars = b.best ? '*'.repeat(b.best.stars) + '-'.repeat(3 - b.best.stars) : '---';
+      text(stars, cx, b.y + 58, 12, '#ffd36b');
+    } else {
+      text('LOCKED: beat Level 1', cx, b.y + 46, 11, '#5a6772');
+    }
   }
 
   if (Math.floor(game.stateTime * 2) % 2 === 0) {
-    text('Press ENTER or click to dive', W / 2, H / 2 + 90, 18, '#ffffff');
+    text('Click a level, or press ENTER for Level 1', W / 2, 420, 15, '#ffffff');
   }
+
+  // menu cursor
+  const m = Input.mouse;
+  ctx.strokeStyle = '#3d7f96';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
+  ctx.stroke();
 }
 
 function renderHud() {
@@ -177,11 +229,12 @@ function renderHud() {
   Damage.drawBar(ctx, game.damage, W - 230, 104, 200, 14);
 }
 
-// The whole game scene. Also drawn (frozen) behind the win/lose panel.
+// Whole game scene. Also drawn (frozen) behind the win/lose panel.
 function renderScene() {
+  const gradients = game.cfg.gradients.length ? game.cfg.gradients.length + ' active' : 'none';
   text('LEVEL ' + game.level, W / 2, 34, 20);
-  text(Level1.CFG.name + '  |  Depth gradients: none', W / 2, 52, 12, '#5fb8d6');
-  Level1.drawProgress(ctx, game.ripples, W / 2, 62);
+  text(game.cfg.name + '  |  Depth gradients: ' + gradients, W / 2, 52, 12, '#5fb8d6');
+  Level.drawProgress(ctx, game.lvl, game.ripples, W / 2, 62);
 
   ctx.save();
   Damage.applyShake(ctx, game.damage, game.time);
@@ -201,8 +254,8 @@ function renderScene() {
 function renderPlay() {
   renderScene();
 
-  Level1.drawHint(ctx, Level1.hint(game.lvl, game.interf, game.ripples), W, H - 52);
-  Level1.drawIntro(ctx, game.stateTime, W, H);
+  Level.drawHint(ctx, Level.hint(game.lvl, game.interf, game.ripples), W, H - 52);
+  Level.drawIntro(ctx, game.lvl, game.stateTime, W, H);
 
   const m = Input.mouse;
   ctx.strokeStyle = m.down ? '#ffffff' : '#3d7f96';
@@ -234,7 +287,6 @@ function render() {
       break;
   }
 
-  // restart flash on top of everything
   if (game.flash > 0) {
     ctx.fillStyle = 'rgba(139,233,255,' + (game.flash * 0.35) + ')';
     ctx.fillRect(0, 0, W, H);
@@ -251,4 +303,9 @@ function frame(now) {
   render();
   requestAnimationFrame(frame);
 }
+
+// Quick test: index.html?level=2 skips the menu
+const q = parseInt(new URLSearchParams(location.search).get('level'), 10);
+if (Levels.get(q)) startLevel(q);
+
 requestAnimationFrame(frame);

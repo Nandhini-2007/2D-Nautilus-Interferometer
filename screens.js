@@ -1,6 +1,6 @@
-// Trench Phase - Phase 11: animated win/lose screens + saved best scores
+// Trench Phase - Phase 13: end screens now read the active level config
 const Screens = (() => {
-  const ACCEPT_DELAY = 0.5;       // seconds before ENTER/click can restart
+  const ACCEPT_DELAY = 0.5;       // seconds before ENTER/click can continue
   const SAVE_KEY = 'trenchPhaseBest';
 
   // ---------- SAVED BEST ----------
@@ -51,7 +51,6 @@ const Screens = (() => {
     ctx.fillText(s, x, y);
   }
 
-  // Shared panel: returns its top-left and size, with slide/fade applied via alpha
   function panel(ctx, W, H, t, tint, border) {
     const w = 480, h = 320;
     const a = ease(t / 0.35);
@@ -84,9 +83,8 @@ const Screens = (() => {
     const p = panel(ctx, W, H, t, 'rgba(4,40,32,0.92)', '#7dffb0');
     const cx = p.x + p.w / 2;
 
-    txt(ctx, 'VENT SEALED', cx, p.y + 52, 38, '#7dffb0');
+    txt(ctx, game.cfg.winText, cx, p.y + 52, 38, '#7dffb0');
 
-    // stars pop in one by one (earned = gold, others = outline)
     for (let i = 0; i < 3; i++) {
       const sx = cx + (i - 1) * 70, sy = p.y + 112;
       const start = 0.5 + i * 0.3;
@@ -109,7 +107,6 @@ const Screens = (() => {
       }
     }
 
-    // stats count up
     const k = ease((t - 0.4) / 0.9);
     const rows = [
       ['Hull remaining', Math.round(r.hp * k) + ' / ' + game.damage.max],
@@ -125,10 +122,10 @@ const Screens = (() => {
 
     if (r.newBest && t > 1.5) {
       const pulse = 0.7 + 0.3 * Math.sin(t * 8);
-      txt(ctx, 'NEW BEST!', cx, p.y + 90 + 0, 14, 'rgba(255,211,107,' + pulse + ')');
+      txt(ctx, 'NEW BEST!', cx, p.y + 150, 14, 'rgba(255,211,107,' + pulse + ')');
     }
 
-    prompt(ctx, p, t, 'R / ENTER / click: play again');
+    prompt(ctx, p, t, r.hasNext ? 'ENTER: next level    R: replay' : 'ENTER: menu    R: replay');
     ctx.globalAlpha = 1;
   }
 
@@ -148,8 +145,7 @@ const Screens = (() => {
     txt(ctx, 'CRUSHED BY THE DEPTHS', cx, p.y + 52, 30, '#ff6b7a');
     txt(ctx, 'Hull breached', cx, p.y + 78, 14, '#ff9aa6');
 
-    // vent seal progress reached
-    const target = Level1.CFG.target;
+    const target = game.cfg.target;
     const k = ease((t - 0.3) / 0.8);
     const bw = 300, bx = cx - bw / 2, by = p.y + 100;
     ctx.fillStyle = '#3a1219';
