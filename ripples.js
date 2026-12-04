@@ -1,9 +1,10 @@
-// Trench Phase - Phase 8: ripples now cancel or leak at the nodes
+// Trench Phase - Phase 9: ripple-vs-node collision with damage callback
 const Ripples = (() => {
   const SPEED = 110;
   const SPAWN_EVERY = 2.6;
   const FIRST_SPAWN = 1.2;
   const PACKET = 38;
+  const CORE_R = 9;   // collision radius of a ripple's core
 
   // ---------- PATH HELPERS ----------
   function makePath(points) {
@@ -49,10 +50,10 @@ const Ripples = (() => {
       spawnTimer: FIRST_SPAWN,
       flashes: { A: 0, B: 0 },
       flashOk: { A: false, B: false },
-      amp: 1,            // smoothed leftover strength of ripples in the arms
+      amp: 1,
       spawned: 0,
-      canceled: 0,       // ripples fully handled by the player
-      leaked: 0,         // ripples that got through (damage comes in Phase 9)
+      canceled: 0,
+      leaked: 0,
       nextId: 1
     };
   }
@@ -63,12 +64,11 @@ const Ripples = (() => {
   }
 
   // ---------- UPDATE ----------
-  // interf = result of Interference.compute(rig)
-  function update(state, dt, interf) {
+  // onHit(arm, strength, canceled) is called once per arm collision
+  function update(state, dt, interf, rig, onHit) {
     state.flashes.A = Math.max(0, state.flashes.A - dt * 2);
     state.flashes.B = Math.max(0, state.flashes.B - dt * 2);
 
-    // arm ripples follow the live leftover strength (smoothed)
     state.amp += (interf.residual - state.amp) * Math.min(1, 10 * dt);
 
     state.spawnTimer -= dt;
@@ -89,20 +89,29 @@ const Ripples = (() => {
         } else {
           next.push(r);
         }
-      } else {
-        r.amp = state.amp;
-        const path = r.arm === 'A' ? state.channels.armA : state.channels.armB;
-        if (r.d >= path.len) {
-          // Both arms are equal length, so they arrive together.
-          // Count the result once, on arm A.
-          if (r.arm === 'A') {
-            if (interf.canceled) state.canceled++; else state.leaked++;
-          }
-          state.flashes[r.arm] = 1;
-          state.flashOk[r.arm] = interf.canceled;
-        } else {
-          next.push(r);
+        continue;
+      }
+
+      r.amp = state.amp;
+      const path = r.arm === 'A' ? state.channels.armA : state.channels.armB;
+      const node = r.arm === 'A' ? rig.nodeA : rig.nodeB;
+      const core = pointAt(path, r.d);
+
+      // circle vs circle: ripple core against node body
+      const dx = core.x - node.x, dy = core.y - node.y;
+      const reach = node.r + CORE_R;
+      const collided = dx * dx + dy * dy <= reach * reach || r.d >= path.len;
+
+      if (collided) {
+        const ok = interf.canceled;
+        if (r.arm === 'A') {
+          if (ok) state.canceled++; else state.leaked++;
         }
+        state.flashes[r.arm] = 1;
+        state.flashOk[r.arm] = ok;
+        if (onHit) onHit(r.arm, state.amp, ok);
+      } else {
+        next.push(r);
       }
     }
     state.list = next;
@@ -180,7 +189,7 @@ const Ripples = (() => {
       const c = pointAt(path, r.d);
       ctx.fillStyle = quiet ? 'rgba(125,255,176,0.25)' : 'rgba(255,154,166,' + (0.1 + r.amp * 0.25) + ')';
       ctx.beginPath();
-      ctx.arc(c.x, c.y, 9, 0, Math.PI * 2);
+      ctx.arc(c.x, c.y, CORE_R, 0, Math.PI * 2);
       ctx.fill();
     }
   }
