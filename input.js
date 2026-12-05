@@ -1,5 +1,4 @@
-// Trench Phase - Phase 3: input system
-// Tracks held keys, one-frame "pressed" keys, and mouse position in canvas coordinates.
+// Trench Phase - Phase 19: input system (adds pause + assist keys, drops debug keys)
 const Input = (() => {
   const held = new Set();      // keys currently down
   const pressed = new Set();   // keys that went down since last update step
@@ -7,14 +6,14 @@ const Input = (() => {
 
   // Action bindings: one action can have several keys
   const BINDINGS = {
-    left:     ['arrowleft', 'a'],
-    right:    ['arrowright', 'd'],
-    toggle:   [' ', 'shift'],        // flip friction chamber (Phase 6)
-    confirm:  ['enter'],
-    restart:  ['r'],
-    menu:     ['escape'],
-    testWin:  ['w'],                 // temporary debug keys
-    testLose: ['l']
+    left:    ['arrowleft', 'a'],
+    right:   ['arrowright', 'd'],
+    toggle:  [' ', 'shift'],   // flip friction chambers
+    confirm: ['enter'],
+    restart: ['r'],
+    menu:    ['escape'],
+    pause:   ['p'],
+    assist:  ['h']
   };
 
   const GAME_KEYS = new Set(
@@ -60,12 +59,10 @@ const Input = (() => {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
-  // Is any key bound to this action held down?
   function isDown(action) {
     return BINDINGS[action].some((k) => held.has(k));
   }
 
-  // Was any key bound to this action pressed this step?
   function wasPressed(action) {
     return BINDINGS[action].some((k) => pressed.has(k));
   }

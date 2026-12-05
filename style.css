@@ -5,10 +5,20 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  color: #8be9ff;
+  font-family: monospace;
 }
+
+/* Scale the 16:9 canvas to fill the window without distortion */
 canvas {
-  max-width: 100vw;
-  max-height: 100vh;
+  width: min(100vw, calc(100vh * 16 / 9));
+  height: auto;
+  aspect-ratio: 16 / 9;
   background: #04121f;
-  image-rendering: pixelated;
+  cursor: crosshair;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }

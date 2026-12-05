@@ -1,4 +1,4 @@
-// Trench Phase - Phase 18: sound hooks and juice (punch zoom, streak counter)
+// Trench Phase - Phase 19: balance and polish
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -25,22 +25,38 @@ const game = {
   lvl: null,
   result: null,
   // juice + sound bookkeeping
-  punch: 0,          // camera punch strength
-  streak: 0,         // consecutive cancels
-  streakPulse: 0,    // brief size pulse when the streak grows
-  wasLocked: false,  // was the splitter locked on a sweet spot last frame
-  wasZone: false,    // was the splitter inside a gradient last frame
-  lastSpawned: 0,    // ripples spawned so far (to detect new ones)
-  heartT: 0,         // heartbeat timer
-  starsPlayed: 0     // win-panel star ticks already played
+  punch: 0,
+  streak: 0,
+  streakPulse: 0,
+  wasLocked: false,
+  wasZone: false,
+  lastSpawned: 0,
+  heartT: 0,
+  starsPlayed: 0,
+  // phase 19
+  paused: false,
+  introT: 0,          // time into the intro card (game is frozen until it ends)
+  assistHold: false,  // true while the detent is holding the splitter
+  repairT: 0,         // seconds left to show the repair message
+  repairAmt: 0,
+  repairFlash: 0
 };
 
 function setState(next) {
   game.state = next;
   game.stateTime = 0;
+  game.paused = false;
 }
 
-function startLevel(id) {
+// How long the intro card lasts (matches Level.drawIntro)
+function introHold() {
+  const b = game.cfg && game.cfg.briefing;
+  return b && b.length ? 4.5 : 2.5;
+}
+function introDone() { return game.introT >= introHold(); }
+
+// intro = true when entering a level fresh, false for instant restarts
+function startLevel(id, intro) {
   const cfg = Levels.get(id);
   if (!cfg) return;
   game.level = id;
@@ -66,8 +82,17 @@ function startLevel(id) {
   game.lastSpawned = 0;
   game.heartT = 0;
   game.starsPlayed = 0;
+  game.assistHold = false;
+  game.repairT = 0;
+  game.repairFlash = 0;
+  game.introT = intro ? 0 : introHold();
   setState(STATE.PLAY);
 }
+
+// Pause automatically when the player leaves the tab or window
+window.addEventListener('blur', () => {
+  if (game.state === STATE.PLAY && introDone()) game.paused = true;
+});
 
 // ---------- TRANSITIONS ----------
 function diveTo(id) {
@@ -78,7 +103,7 @@ function diveTo(id) {
     from: fromMenu ? 0 : Transition.depth(game.level),
     to: Transition.depth(id),
     hold: 1.2,
-    onMid() { startLevel(id); game.flash = 0; }
+    onMid() { startLevel(id, true); game.flash = 0; }
   });
   if (ok) Sfx.whoosh();
 }
@@ -124,18 +149,42 @@ function onRippleHit(arm, strength, canceled) {
     const node = arm === 'A' ? game.rig.nodeA : game.rig.nodeB;
     Damage.hit(game.damage, arm, strength, node.x, node.y);
   }
-  // sound and streak once per ripple (both arms arrive together)
+  // streak, repair, and sound once per ripple (both arms arrive together)
   if (arm === 'A') {
     if (canceled) {
       game.streak++;
       game.streakPulse = 1;
       game.punch = Math.max(game.punch, 0.7);
       Sfx.cancel(game.streak);
+
+      const rep = game.cfg.repair;
+      if (rep && game.streak % rep.every === 0 && game.damage.hp < game.damage.max) {
+        const before = game.damage.hp;
+        game.damage.hp = Math.min(game.damage.max, before + rep.amount);
+        game.repairAmt = game.damage.hp - before;
+        game.repairT = 1.6;
+        game.repairFlash = 1;
+        Sfx.star(2);
+      }
     } else {
       game.streak = 0;
       Sfx.leak();
     }
   }
+}
+
+// Seconds until the next ripple reaches the nodes (Infinity if none in flight)
+function nextImpactEta() {
+  const r = game.ripples;
+  let best = Infinity;
+  for (const rp of r.list) {
+    let remain;
+    if (rp.kind === 'stem') remain = (r.channels.stem.len - rp.d) + r.channels.armA.len;
+    else if (rp.arm === 'A') remain = r.channels.armA.len - rp.d;
+    else continue;
+    best = Math.min(best, Math.max(0, remain - 30) / r.speed);
+  }
+  return best;
 }
 
 // ---------- MENU BUTTONS ----------
@@ -157,6 +206,8 @@ function update(dt) {
   game.flash = Math.max(0, game.flash - dt * 3);
   game.punch = Math.max(0, game.punch - dt * 4);
   game.streakPulse = Math.max(0, game.streakPulse - dt * 3);
+  game.repairT = Math.max(0, game.repairT - dt);
+  game.repairFlash = Math.max(0, game.repairFlash - dt * 2);
 
   Transition.update(dt);
   if (Transition.busy()) {       // freeze the game and ignore input while diving
@@ -169,11 +220,13 @@ function update(dt) {
 
   if (Input.wasPressed('menu')) setState(STATE.MENU);
 
-  // R restarts the current level instantly (no transition)
+  // R restarts the current level instantly (no transition, no intro card)
   if (Input.wasPressed('restart') && game.state !== STATE.MENU) {
     Sfx.restart();
-    startLevel(game.level);
+    startLevel(game.level, false);
   }
+
+  if (Input.wasPressed('assist')) { Assist.toggle(); Sfx.lock(); }
 
   switch (game.state) {
     case STATE.MENU:
@@ -186,14 +239,39 @@ function update(dt) {
       break;
 
     case STATE.PLAY: {
+      // 1) Intro card: the game is frozen until it fades or the player skips it
+      if (!introDone()) {
+        game.introT += dt;
+        if (game.stateTime > 0.4 && (Input.wasPressed('confirm') || Input.mouse.clicked)) {
+          game.introT = Math.max(game.introT, introHold() - 0.3);
+        }
+        Sfx.setLoops(0, 0, false);
+        break;
+      }
+
+      // 2) Pause
+      if (game.paused) {
+        if (Input.wasPressed('pause') || Input.mouse.clicked) game.paused = false;
+        Sfx.setLoops(0, 0, false);
+        break;
+      }
+      if (Input.wasPressed('pause')) {
+        game.paused = true;
+        Sfx.setLoops(0, 0, false);
+        break;
+      }
+
+      // 3) Simulation
       game.playTime += dt;
+      const axis = Input.axis();
 
       if (Input.wasPressed('toggle')) {
         if (Rig.toggle(game.rig)) {
           Sfx.flip(Rig.chamberAt(game.rig, game.rig.t).state === 'high');
         }
       }
-      Rig.update(game.rig, dt, Input.axis(), Input.mouse);
+      Rig.update(game.rig, dt, axis, Input.mouse);
+      game.assistHold = Assist.apply(game.rig, dt, axis, game.cfg.assist || 0);
 
       Gradients.update(game.gradients, dt);
       game.zone = Gradients.at(game.gradients, game.rig.t);
@@ -233,7 +311,6 @@ function update(dt) {
     case STATE.LOSE:
       Damage.update(game.damage, dt);
 
-      // star ticks as the stars pop in on the win panel
       if (game.state === STATE.WIN) {
         while (game.starsPlayed < game.result.stars &&
                game.stateTime >= 0.5 + 0.3 * game.starsPlayed) {
@@ -249,7 +326,7 @@ function update(dt) {
           else surface();
         } else {
           Sfx.restart();
-          startLevel(game.level);   // retry stays instant
+          startLevel(game.level, false);   // retry stays instant
         }
       }
       break;
@@ -320,7 +397,9 @@ function renderMenu() {
   if (Math.floor(game.stateTime * 2) % 2 === 0) {
     text('Click a level, or press ENTER for Level 1', W / 2, 420, 15, '#ffffff');
   }
-  text('Sound starts on your first key or click. Press M to mute.', W / 2, 452, 12, '#3d7f96');
+  text('P: pause    H: assist ' + (Assist.isOn() ? 'ON' : 'OFF') + '    M: mute',
+       W / 2, 452, 12, '#3d7f96');
+  text('Sound starts on your first key or click.', W / 2, 472, 12, '#3d7f96');
 
   const m = Input.mouse;
   ctx.strokeStyle = '#3d7f96';
@@ -330,12 +409,40 @@ function renderMenu() {
   ctx.stroke();
 }
 
+// Countdown to the next ripple, with a lock status
+function drawImpactGauge(y) {
+  const eta = nextImpactEta();
+  if (!isFinite(eta)) {
+    text('NEXT IMPACT: --', W - 30, y, 12, '#5a6f8a', 'right');
+    return;
+  }
+  const locked = game.interf.canceled;
+  const urgent = eta < 1.6;
+  const col = locked ? '#7dffb0' : urgent ? '#ff6b7a' : '#ffb347';
+
+  text('NEXT IMPACT ' + eta.toFixed(1) + 's', W - 30, y, 13, col, 'right');
+
+  const bx = W - 150, bw = 120;
+  const f = 1 - Math.min(1, eta / 5);
+  ctx.fillStyle = '#12394d';
+  ctx.fillRect(bx, y + 8, bw, 8);
+  ctx.fillStyle = col;
+  ctx.fillRect(bx, y + 8, bw * f, 8);
+  ctx.strokeStyle = '#2f89ad';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx, y + 8, bw, 8);
+
+  text(locked ? 'LOCKED: hold it!' : urgent ? 'GET ON A DIAMOND!' : 'standing by',
+       W - 30, y + 32, 11, col, 'right');
+}
+
 function renderHud() {
   const rig = game.rig;
   const p = Rig.pathLengths(rig);
   const ch = Rig.chamberAt(rig, rig.t);
   const high = ch.state === 'high';
 
+  // ----- left column -----
   text('SPLITTER  ' + (rig.t * 100).toFixed(1) + '%', 30, 40, 14, '#ffd36b', 'left');
   text('Path A: ' + Math.round(p.a) + '   Path B: ' + Math.round(p.b), 30, 60, 12, '#5fb8d6', 'left');
   text('Path difference: ' + Math.round(game.interf.delta), 30, 78, 12, '#5fb8d6', 'left');
@@ -364,11 +471,17 @@ function renderHud() {
     }
   }
 
+  // ----- right column -----
   text('RIPPLES SENT: ' + game.ripples.spawned, W - 30, 40, 14, '#ff9aa6', 'right');
   text('CANCELED: ' + game.ripples.canceled, W - 30, 60, 12, '#7dffb0', 'right');
   text('LEAKED: ' + game.ripples.leaked, W - 30, 78, 12, '#ff6b7a', 'right');
 
   Damage.drawBar(ctx, game.damage, W - 230, 104, 200, 14);
+  if (game.repairFlash > 0) {
+    ctx.strokeStyle = 'rgba(125,255,176,' + game.repairFlash + ')';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(W - 232, 102, 204, 18);
+  }
 
   const base = game.cfg.ripples.speed;
   if (game.ripples.speed > base * 1.01) {
@@ -376,10 +489,19 @@ function renderHud() {
          W - 30, 140, 12, '#ff9aa6', 'right');
   }
 
-  // Streak counter under the progress bar (pulses when it grows)
-  if (game.streak >= 2) {
-    text('STREAK x' + game.streak, W / 2, 112, 14 + Math.round(8 * game.streakPulse), '#ffd36b');
+  // streak + repair
+  if (game.streak >= 1) {
+    text('STREAK x' + game.streak, W - 30, 164, 14 + Math.round(8 * game.streakPulse),
+         '#ffd36b', 'right');
   }
+  const rep = game.cfg.repair;
+  if (game.repairT > 0) {
+    text('HULL REPAIRED +' + game.repairAmt, W - 30, 184, 13, '#7dffb0', 'right');
+  } else if (rep && game.streak > 0 && game.damage.hp < game.damage.max) {
+    text('Repair in ' + (rep.every - (game.streak % rep.every)), W - 30, 184, 11, '#5fb8d6', 'right');
+  }
+
+  drawImpactGauge(214);
 }
 
 // Whole game scene. Also drawn (frozen) behind the win/lose panel.
@@ -391,7 +513,6 @@ function renderScene() {
   Level.drawProgress(ctx, game.lvl, game.ripples, W / 2, 62);
 
   ctx.save();
-  // camera punch: a tiny zoom pulse around the screen center
   const zoom = 1 + 0.012 * game.punch;
   ctx.translate(W / 2, H / 2);
   ctx.scale(zoom, zoom);
@@ -414,13 +535,28 @@ function renderScene() {
   renderHud();
 }
 
+function renderPause() {
+  ctx.fillStyle = 'rgba(1,5,9,0.72)';
+  ctx.fillRect(0, 0, W, H);
+  text('PAUSED', W / 2, H / 2 - 20, 46, '#8be9ff');
+  text('P or click: resume    R: restart    ESC: menu', W / 2, H / 2 + 24, 16, '#ffffff');
+  text('The game also pauses when you leave the tab.', W / 2, H / 2 + 52, 12, '#3d7f96');
+}
+
 function renderPlay() {
   renderScene();
 
   const high = Rig.chamberAt(game.rig, game.rig.t).state === 'high';
   const extras = { zone: game.zone, push: game.push, high };
   Level.drawHint(ctx, Level.hint(game.lvl, game.interf, game.ripples, extras), W, H - 52);
-  Level.drawIntro(ctx, game.lvl, game.stateTime, W, H);
+
+  // intro card (game is frozen while it shows)
+  Level.drawIntro(ctx, game.lvl, game.introT, W, H);
+  if (!introDone() && game.stateTime > 0.4 && Math.floor(game.time * 2) % 2 === 0) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, introHold() - game.introT));
+    text('ENTER or click to begin', W / 2, H - 70, 15, '#ffffff');
+    ctx.globalAlpha = 1;
+  }
 
   const m = Input.mouse;
   ctx.strokeStyle = m.down ? '#ffffff' : '#3d7f96';
@@ -429,8 +565,12 @@ function renderPlay() {
   ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
   ctx.stroke();
 
-  text('A/D or arrows: push   Drag splitter   SPACE: flip chambers   R: restart   ESC: menu',
+  text('A/D or arrows: push   Drag splitter   SPACE: flip   P: pause   R: restart   ESC: menu',
        W / 2 - 60, H - 16, 12, '#3d7f96');
+  text('[H] ASSIST ' + (Assist.isOn() ? 'ON' : 'OFF'), W - 14, H - 32, 12,
+       !Assist.isOn() ? '#ff9aa6' : game.assistHold ? '#7dffb0' : '#5fb8d6', 'right');
+
+  if (game.paused) renderPause();
 }
 
 function render() {
@@ -474,6 +614,6 @@ function frame(now) {
 
 // Quick test: index.html?level=2 skips the menu and the transition
 const q = parseInt(new URLSearchParams(location.search).get('level'), 10);
-if (Levels.get(q)) startLevel(q);
+if (Levels.get(q)) startLevel(q, true);
 
 requestAnimationFrame(frame);
