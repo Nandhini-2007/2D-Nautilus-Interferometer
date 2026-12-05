@@ -1,4 +1,4 @@
-// Trench Phase - Phase 17: dive transitions between menu, levels, and surface
+// Trench Phase - Phase 18: sound hooks and juice (punch zoom, streak counter)
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -23,7 +23,16 @@ const game = {
   zone: null,
   push: { crush: 0, grip: 0 },
   lvl: null,
-  result: null
+  result: null,
+  // juice + sound bookkeeping
+  punch: 0,          // camera punch strength
+  streak: 0,         // consecutive cancels
+  streakPulse: 0,    // brief size pulse when the streak grows
+  wasLocked: false,  // was the splitter locked on a sweet spot last frame
+  wasZone: false,    // was the splitter inside a gradient last frame
+  lastSpawned: 0,    // ripples spawned so far (to detect new ones)
+  heartT: 0,         // heartbeat timer
+  starsPlayed: 0     // win-panel star ticks already played
 };
 
 function setState(next) {
@@ -49,14 +58,21 @@ function startLevel(id) {
   game.playTime = 0;
   game.result = null;
   game.flash = 1;
+  game.punch = 0;
+  game.streak = 0;
+  game.streakPulse = 0;
+  game.wasLocked = game.interf.canceled;
+  game.wasZone = false;
+  game.lastSpawned = 0;
+  game.heartT = 0;
+  game.starsPlayed = 0;
   setState(STATE.PLAY);
 }
 
 // ---------- TRANSITIONS ----------
-// Dive into a level (from the menu or from the previous level's win screen)
 function diveTo(id) {
   const fromMenu = game.state === STATE.MENU;
-  Transition.start({
+  const ok = Transition.start({
     label: fromMenu ? 'DIVING' : 'DESCENDING',
     sub: Levels.get(id).name,
     from: fromMenu ? 0 : Transition.depth(game.level),
@@ -64,11 +80,11 @@ function diveTo(id) {
     hold: 1.2,
     onMid() { startLevel(id); game.flash = 0; }
   });
+  if (ok) Sfx.whoosh();
 }
 
-// Return to the menu from the last level's win screen
 function surface() {
-  Transition.start({
+  const ok = Transition.start({
     label: 'SURFACING',
     sub: 'Returning to the surface',
     from: Transition.depth(game.level),
@@ -76,6 +92,7 @@ function surface() {
     hold: 0.9,
     onMid() { setState(STATE.MENU); }
   });
+  if (ok) Sfx.whoosh();
 }
 
 function calcStars(hp) {
@@ -96,13 +113,29 @@ function endLevel(won) {
     hasNext: game.level < Levels.count(),
     newBest: won ? Screens.saveBest(game.level, stars, hp) : false
   };
+  game.starsPlayed = 0;
+  if (won) { Sfx.win(); game.punch = 1.5; } else { Sfx.lose(); }
   setState(won ? STATE.WIN : STATE.LOSE);
 }
 
+// Called by Ripples when a ripple reaches a node (once per arm)
 function onRippleHit(arm, strength, canceled) {
-  if (canceled) return;
-  const node = arm === 'A' ? game.rig.nodeA : game.rig.nodeB;
-  Damage.hit(game.damage, arm, strength, node.x, node.y);
+  if (!canceled) {
+    const node = arm === 'A' ? game.rig.nodeA : game.rig.nodeB;
+    Damage.hit(game.damage, arm, strength, node.x, node.y);
+  }
+  // sound and streak once per ripple (both arms arrive together)
+  if (arm === 'A') {
+    if (canceled) {
+      game.streak++;
+      game.streakPulse = 1;
+      game.punch = Math.max(game.punch, 0.7);
+      Sfx.cancel(game.streak);
+    } else {
+      game.streak = 0;
+      Sfx.leak();
+    }
+  }
 }
 
 // ---------- MENU BUTTONS ----------
@@ -122,9 +155,12 @@ function inside(b, p) {
 function update(dt) {
   game.time += dt;
   game.flash = Math.max(0, game.flash - dt * 3);
+  game.punch = Math.max(0, game.punch - dt * 4);
+  game.streakPulse = Math.max(0, game.streakPulse - dt * 3);
 
   Transition.update(dt);
   if (Transition.busy()) {       // freeze the game and ignore input while diving
+    Sfx.setLoops(0, 0, false);
     Input.endStep();
     return;
   }
@@ -134,7 +170,10 @@ function update(dt) {
   if (Input.wasPressed('menu')) setState(STATE.MENU);
 
   // R restarts the current level instantly (no transition)
-  if (Input.wasPressed('restart') && game.state !== STATE.MENU) startLevel(game.level);
+  if (Input.wasPressed('restart') && game.state !== STATE.MENU) {
+    Sfx.restart();
+    startLevel(game.level);
+  }
 
   switch (game.state) {
     case STATE.MENU:
@@ -148,7 +187,12 @@ function update(dt) {
 
     case STATE.PLAY: {
       game.playTime += dt;
-      if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
+
+      if (Input.wasPressed('toggle')) {
+        if (Rig.toggle(game.rig)) {
+          Sfx.flip(Rig.chamberAt(game.rig, game.rig.t).state === 'high');
+        }
+      }
       Rig.update(game.rig, dt, Input.axis(), Input.mouse);
 
       Gradients.update(game.gradients, dt);
@@ -162,6 +206,24 @@ function update(dt) {
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
 
+      // --- sound triggers ---
+      if (game.ripples.spawned > game.lastSpawned) {
+        game.lastSpawned = game.ripples.spawned;
+        Sfx.spawn();
+      }
+      if (game.interf.canceled && !game.wasLocked) Sfx.lock();
+      game.wasLocked = game.interf.canceled;
+      if (game.zone && !game.wasZone) Sfx.zoneEnter();
+      game.wasZone = !!game.zone;
+
+      const speed = game.rig.grabbed ? Math.abs(game.rig.dragV) : Math.abs(game.rig.v);
+      Sfx.setLoops(game.push.crush, speed, high);
+
+      if (game.damage.hp / game.damage.max < 0.3 && game.damage.hp > 0) {
+        game.heartT -= dt;
+        if (game.heartT <= 0) { Sfx.heartbeat(); game.heartT = 0.9; }
+      }
+
       if (Level.won(game.lvl, game.ripples)) endLevel(true);
       else if (Damage.dead(game.damage)) endLevel(false);
       break;
@@ -170,17 +232,30 @@ function update(dt) {
     case STATE.WIN:
     case STATE.LOSE:
       Damage.update(game.damage, dt);
+
+      // star ticks as the stars pop in on the win panel
+      if (game.state === STATE.WIN) {
+        while (game.starsPlayed < game.result.stars &&
+               game.stateTime >= 0.5 + 0.3 * game.starsPlayed) {
+          Sfx.star(game.starsPlayed);
+          game.starsPlayed++;
+        }
+      }
+
       if (game.stateTime >= Screens.ACCEPT_DELAY &&
           (Input.wasPressed('confirm') || Input.mouse.clicked)) {
         if (game.state === STATE.WIN) {
           if (game.result.hasNext) diveTo(game.level + 1);
           else surface();
         } else {
+          Sfx.restart();
           startLevel(game.level);   // retry stays instant
         }
       }
       break;
   }
+
+  if (game.state !== STATE.PLAY) Sfx.setLoops(0, 0, false);
 
   Input.endStep();
 }
@@ -208,6 +283,11 @@ function text(str, x, y, size, color, align) {
   ctx.font = size + 'px monospace';
   ctx.textAlign = align || 'center';
   ctx.fillText(str, x, y);
+}
+
+function drawSoundLabel() {
+  text('[M] SOUND ' + (Sfx.isMuted() ? 'OFF' : 'ON'), W - 14, H - 16, 12,
+       Sfx.isMuted() ? '#ff9aa6' : '#5fb8d6', 'right');
 }
 
 function renderMenu() {
@@ -240,6 +320,7 @@ function renderMenu() {
   if (Math.floor(game.stateTime * 2) % 2 === 0) {
     text('Click a level, or press ENTER for Level 1', W / 2, 420, 15, '#ffffff');
   }
+  text('Sound starts on your first key or click. Press M to mute.', W / 2, 452, 12, '#3d7f96');
 
   const m = Input.mouse;
   ctx.strokeStyle = '#3d7f96';
@@ -294,6 +375,11 @@ function renderHud() {
     text('Ripple speed +' + Math.round((game.ripples.speed / base - 1) * 100) + '%',
          W - 30, 140, 12, '#ff9aa6', 'right');
   }
+
+  // Streak counter under the progress bar (pulses when it grows)
+  if (game.streak >= 2) {
+    text('STREAK x' + game.streak, W / 2, 112, 14 + Math.round(8 * game.streakPulse), '#ffd36b');
+  }
 }
 
 // Whole game scene. Also drawn (frozen) behind the win/lose panel.
@@ -305,6 +391,12 @@ function renderScene() {
   Level.drawProgress(ctx, game.lvl, game.ripples, W / 2, 62);
 
   ctx.save();
+  // camera punch: a tiny zoom pulse around the screen center
+  const zoom = 1 + 0.012 * game.punch;
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-W / 2, -H / 2);
+
   Damage.applyShake(ctx, game.damage, game.time);
   Ripples.drawChannels(ctx, game.ripples, game.time);
   Gradients.draw(ctx, game.gradients, game.rig, game.time);
@@ -338,7 +430,7 @@ function renderPlay() {
   ctx.stroke();
 
   text('A/D or arrows: push   Drag splitter   SPACE: flip chambers   R: restart   ESC: menu',
-       W / 2, H - 16, 12, '#3d7f96');
+       W / 2 - 60, H - 16, 12, '#3d7f96');
 }
 
 function render() {
@@ -365,6 +457,7 @@ function render() {
     ctx.fillRect(0, 0, W, H);
   }
 
+  drawSoundLabel();
   Transition.draw(ctx, W, H);   // always on top
 }
 
