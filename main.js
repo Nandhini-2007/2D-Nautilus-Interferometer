@@ -46,7 +46,8 @@ let lockedUntil = 0;
 
 function isUnlocked(id) {
   if (id <= 1) return true;
-  return !!sessionWins[id - 1] || !!Screens.loadBest()[id - 1];
+  // Session wins only: saved progress is ignored, so every fresh load starts locked
+  return !!sessionWins[id - 1];
 }
 
 function setState(next) {
@@ -301,6 +302,11 @@ function menuButtons() {
   ];
 }
 
+// START button: begins Level 1
+function startButton() {
+  return { x: W / 2 - 100, y: 198, w: 200, h: 48 };
+}
+
 function inside(b, p) {
   return p.x >= b.x &&
          p.x <= b.x + b.w &&
@@ -356,6 +362,11 @@ function update(dt) {
       }
 
       if (Input.mouse.clicked) {
+
+        if (inside(startButton(), Input.mouse)) {
+          diveTo(1);
+          break;
+        }
 
         for (const b of menuButtons()) {
 
@@ -688,7 +699,26 @@ function renderMenu() {
     '#5fb8d6'
   );
 
-  text('Choose a dive', W / 2, 270, 16, '#ffffff');
+  // START button
+  {
+    const sb = startButton();
+    const sHover = inside(sb, Input.mouse);
+    const pulse = 0.5 + 0.5 * Math.sin(game.time * 3);
+
+    ctx.fillStyle = sHover
+      ? 'rgba(125,255,176,0.35)'
+      : 'rgba(125,255,176,' + (0.14 + 0.08 * pulse) + ')';
+    ctx.fillRect(sb.x, sb.y, sb.w, sb.h);
+
+    ctx.strokeStyle = sHover ? '#ffffff' : '#7dffb0';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sb.x, sb.y, sb.w, sb.h);
+
+    text('START', sb.x + sb.w / 2, sb.y + 31, 24,
+         sHover ? '#ffffff' : '#7dffb0');
+  }
+
+  text('or choose a dive', W / 2, 270, 16, '#ffffff');
 
   for (const b of menuButtons()) {
 
@@ -766,7 +796,7 @@ function renderMenu() {
   else if (Math.floor(game.stateTime * 2) % 2 === 0) {
 
     text(
-      'Click a level, or press ENTER for Level 1',
+      'Click START, or press ENTER',
       W / 2,
       420,
       15,
