@@ -1,4 +1,4 @@
-// Trench Phase - Phase 19: balance and polish
+// Trench Phase - Phase 12: particles and visual effects wired in
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -33,11 +33,11 @@ const game = {
   lastSpawned: 0,
   heartT: 0,
   starsPlayed: 0,
-  // phase 19
+  // pause, intro, assist, repair
   paused: false,
-  introT: 0,          // time into the intro card (game is frozen until it ends)
-  assistHold: false,  // true while the detent is holding the splitter
-  repairT: 0,         // seconds left to show the repair message
+  introT: 0,
+  assistHold: false,
+  repairT: 0,
   repairAmt: 0,
   repairFlash: 0
 };
@@ -86,6 +86,7 @@ function startLevel(id, intro) {
   game.repairT = 0;
   game.repairFlash = 0;
   game.introT = intro ? 0 : introHold();
+  Fx.clear();                                   // PHASE 12: wipe leftover particles
   setState(STATE.PLAY);
 }
 
@@ -139,16 +140,27 @@ function endLevel(won) {
     newBest: won ? Screens.saveBest(game.level, stars, hp) : false
   };
   game.starsPlayed = 0;
-  if (won) { Sfx.win(); game.punch = 1.5; } else { Sfx.lose(); }
+  if (won) {
+    Sfx.win();
+    game.punch = 1.5;
+    Fx.confetti(W);                                          // PHASE 12
+  } else {
+    Sfx.lose();
+    Fx.leakAt(game.rig.nodeA);                               // PHASE 12
+    Fx.leakAt(game.rig.nodeB);
+  }
   setState(won ? STATE.WIN : STATE.LOSE);
 }
 
 // Called by Ripples when a ripple reaches a node (once per arm)
 function onRippleHit(arm, strength, canceled) {
-  if (!canceled) {
-    const node = arm === 'A' ? game.rig.nodeA : game.rig.nodeB;
-    Damage.hit(game.damage, arm, strength, node.x, node.y);
-  }
+  const node = arm === 'A' ? game.rig.nodeA : game.rig.nodeB;
+
+  if (!canceled) Damage.hit(game.damage, arm, strength, node.x, node.y);
+
+  // PHASE 12: per-arm visual burst
+  if (canceled) Fx.cancelAt(node); else Fx.leakAt(node);
+
   // streak, repair, and sound once per ripple (both arms arrive together)
   if (arm === 'A') {
     if (canceled) {
@@ -165,6 +177,7 @@ function onRippleHit(arm, strength, canceled) {
         game.repairT = 1.6;
         game.repairFlash = 1;
         Sfx.star(2);
+        Fx.repairAt(W - 130, 111);                           // PHASE 12
       }
     } else {
       game.streak = 0;
@@ -267,7 +280,9 @@ function update(dt) {
 
       if (Input.wasPressed('toggle')) {
         if (Rig.toggle(game.rig)) {
-          Sfx.flip(Rig.chamberAt(game.rig, game.rig.t).state === 'high');
+          const nowHigh = Rig.chamberAt(game.rig, game.rig.t).state === 'high';
+          Sfx.flip(nowHigh);
+          Fx.flipAt(Rig.splitterX(game.rig), game.rig.y, nowHigh);   // PHASE 12
         }
       }
       Rig.update(game.rig, dt, axis, Input.mouse);
@@ -284,18 +299,29 @@ function update(dt) {
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
 
-      // --- sound triggers ---
+      // --- sound + effect triggers ---
+      const sx = Rig.splitterX(game.rig);
       if (game.ripples.spawned > game.lastSpawned) {
         game.lastSpawned = game.ripples.spawned;
         Sfx.spawn();
+        Fx.ventPuff(game.ripples.channels.vent.x, game.ripples.channels.vent.y);  // PHASE 12
       }
-      if (game.interf.canceled && !game.wasLocked) Sfx.lock();
+      if (game.interf.canceled && !game.wasLocked) {
+        Sfx.lock();
+        Fx.lockAt(sx, game.rig.y);                                                // PHASE 12
+      }
       game.wasLocked = game.interf.canceled;
       if (game.zone && !game.wasZone) Sfx.zoneEnter();
       game.wasZone = !!game.zone;
 
       const speed = game.rig.grabbed ? Math.abs(game.rig.dragV) : Math.abs(game.rig.v);
       Sfx.setLoops(game.push.crush, speed, high);
+
+      // PHASE 12: continuous effects
+      Fx.trails(game.ripples, dt);
+      Fx.splitterTrail(sx, game.rig.y, speed, high, dt);
+      Fx.crushAt(sx, game.rig.y, game.push.crush, dt);
+      Fx.update(dt);
 
       if (game.damage.hp / game.damage.max < 0.3 && game.damage.hp > 0) {
         game.heartT -= dt;
@@ -310,6 +336,7 @@ function update(dt) {
     case STATE.WIN:
     case STATE.LOSE:
       Damage.update(game.damage, dt);
+      Fx.update(dt);                                              // PHASE 12: confetti keeps falling
 
       if (game.state === STATE.WIN) {
         while (game.starsPlayed < game.result.stars &&
@@ -365,6 +392,8 @@ function text(str, x, y, size, color, align) {
 function drawSoundLabel() {
   text('[M] SOUND ' + (Sfx.isMuted() ? 'OFF' : 'ON'), W - 14, H - 16, 12,
        Sfx.isMuted() ? '#ff9aa6' : '#5fb8d6', 'right');
+  text('[F] EFFECTS ' + (Fx.isOn() ? 'ON' : 'OFF'), W - 14, H - 48, 12,
+       Fx.isOn() ? '#5fb8d6' : '#ff9aa6', 'right');
 }
 
 function renderMenu() {
@@ -397,7 +426,7 @@ function renderMenu() {
   if (Math.floor(game.stateTime * 2) % 2 === 0) {
     text('Click a level, or press ENTER for Level 1', W / 2, 420, 15, '#ffffff');
   }
-  text('P: pause    H: assist ' + (Assist.isOn() ? 'ON' : 'OFF') + '    M: mute',
+  text('P: pause    H: assist ' + (Assist.isOn() ? 'ON' : 'OFF') + '    M: mute    F: effects',
        W / 2, 452, 12, '#3d7f96');
   text('Sound starts on your first key or click.', W / 2, 472, 12, '#3d7f96');
 
@@ -489,7 +518,6 @@ function renderHud() {
          W - 30, 140, 12, '#ff9aa6', 'right');
   }
 
-  // streak + repair
   if (game.streak >= 1) {
     text('STREAK x' + game.streak, W - 30, 164, 14 + Math.round(8 * game.streakPulse),
          '#ffd36b', 'right');
@@ -528,6 +556,7 @@ function renderScene() {
   Interference.drawMarkers(ctx, game.rig, game.time);
   Interference.drawScope(ctx, game.rig, 330, 200, 300, 110, game.time);
   Ripples.drawRipples(ctx, game.ripples, game.rig, game.time);
+  Fx.draw(ctx, false);                                  // PHASE 12: particles and rings
   Damage.drawPopups(ctx, game.damage);
   ctx.restore();
 
@@ -585,6 +614,7 @@ function render() {
     case STATE.WIN:
       renderScene();
       Screens.drawWin(ctx, game, W, H);
+      Fx.draw(ctx, true);                               // PHASE 12: confetti over the panel
       break;
     case STATE.LOSE:
       renderScene();
