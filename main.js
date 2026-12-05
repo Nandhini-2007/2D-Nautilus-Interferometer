@@ -1,4 +1,4 @@
-// Trench Phase - Phase 16: per-level wavelength, escalation, context hints
+// Trench Phase - Phase 17: dive transitions between menu, levels, and surface
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -52,6 +52,32 @@ function startLevel(id) {
   setState(STATE.PLAY);
 }
 
+// ---------- TRANSITIONS ----------
+// Dive into a level (from the menu or from the previous level's win screen)
+function diveTo(id) {
+  const fromMenu = game.state === STATE.MENU;
+  Transition.start({
+    label: fromMenu ? 'DIVING' : 'DESCENDING',
+    sub: Levels.get(id).name,
+    from: fromMenu ? 0 : Transition.depth(game.level),
+    to: Transition.depth(id),
+    hold: 1.2,
+    onMid() { startLevel(id); game.flash = 0; }
+  });
+}
+
+// Return to the menu from the last level's win screen
+function surface() {
+  Transition.start({
+    label: 'SURFACING',
+    sub: 'Returning to the surface',
+    from: Transition.depth(game.level),
+    to: 0,
+    hold: 0.9,
+    onMid() { setState(STATE.MENU); }
+  });
+}
+
 function calcStars(hp) {
   const s = game.cfg.stars;
   return hp >= s.three ? 3 : hp >= s.two ? 2 : 1;
@@ -95,20 +121,27 @@ function inside(b, p) {
 // ---------- UPDATE ----------
 function update(dt) {
   game.time += dt;
-  game.stateTime += dt;
   game.flash = Math.max(0, game.flash - dt * 3);
+
+  Transition.update(dt);
+  if (Transition.busy()) {       // freeze the game and ignore input while diving
+    Input.endStep();
+    return;
+  }
+
+  game.stateTime += dt;
 
   if (Input.wasPressed('menu')) setState(STATE.MENU);
 
-  // R restarts the current level instantly (play, win, or lose)
+  // R restarts the current level instantly (no transition)
   if (Input.wasPressed('restart') && game.state !== STATE.MENU) startLevel(game.level);
 
   switch (game.state) {
     case STATE.MENU:
-      if (Input.wasPressed('confirm')) startLevel(1);
+      if (Input.wasPressed('confirm')) diveTo(1);
       if (Input.mouse.clicked) {
         for (const b of menuButtons()) {
-          if (b.unlocked && inside(b, Input.mouse)) startLevel(b.id);
+          if (b.unlocked && inside(b, Input.mouse)) diveTo(b.id);
         }
       }
       break;
@@ -118,7 +151,6 @@ function update(dt) {
       if (Input.wasPressed('toggle')) Rig.toggle(game.rig);
       Rig.update(game.rig, dt, Input.axis(), Input.mouse);
 
-      // Depth gradients move, then push the splitter and crush the hull
       Gradients.update(game.gradients, dt);
       game.zone = Gradients.at(game.gradients, game.rig.t);
       const high = Rig.chamberAt(game.rig, game.rig.t).state === 'high';
@@ -126,7 +158,7 @@ function update(dt) {
       Damage.crush(game.damage, dt, game.push.crush);
 
       game.interf = Interference.compute(game.rig);
-      Level.update(game.lvl, game.rig, game.ripples);   // applies the difficulty ramp
+      Level.update(game.lvl, game.rig, game.ripples);
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
 
@@ -141,10 +173,10 @@ function update(dt) {
       if (game.stateTime >= Screens.ACCEPT_DELAY &&
           (Input.wasPressed('confirm') || Input.mouse.clicked)) {
         if (game.state === STATE.WIN) {
-          if (game.result.hasNext) startLevel(game.level + 1);
-          else setState(STATE.MENU);
+          if (game.result.hasNext) diveTo(game.level + 1);
+          else surface();
         } else {
-          startLevel(game.level);
+          startLevel(game.level);   // retry stays instant
         }
       }
       break;
@@ -237,7 +269,6 @@ function renderHud() {
   ctx.fillRect(30, 114, 120 * (ready ? 1 : 1 - rig.toggleCd / 0.6), 8);
   text(ready ? 'FLIP READY [SPACE]' : 'recharging...', 160, 122, 11, '#5fb8d6', 'left');
 
-  // Pressure readout (only on levels that have gradients)
   if (game.gradients.list.length) {
     if (game.zone) {
       text('PRESSURE: ' + Math.round(game.zone.depth * 100) + '%', 30, 146, 14, '#c9b3ff', 'left');
@@ -258,7 +289,6 @@ function renderHud() {
 
   Damage.drawBar(ctx, game.damage, W - 230, 104, 200, 14);
 
-  // Escalation readout: ripple speed vs the level's starting speed
   const base = game.cfg.ripples.speed;
   if (game.ripples.speed > base * 1.01) {
     text('Ripple speed +' + Math.round((game.ripples.speed / base - 1) * 100) + '%',
@@ -334,6 +364,8 @@ function render() {
     ctx.fillStyle = 'rgba(139,233,255,' + (game.flash * 0.35) + ')';
     ctx.fillRect(0, 0, W, H);
   }
+
+  Transition.draw(ctx, W, H);   // always on top
 }
 
 // ---------- FIXED TIMESTEP LOOP (60 Hz) ----------
@@ -347,7 +379,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-// Quick test: index.html?level=2 skips the menu
+// Quick test: index.html?level=2 skips the menu and the transition
 const q = parseInt(new URLSearchParams(location.search).get('level'), 10);
 if (Levels.get(q)) startLevel(q);
 
