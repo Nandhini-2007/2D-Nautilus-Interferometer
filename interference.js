@@ -1,22 +1,27 @@
-// Trench Phase - Phase 8: interference math
+// Trench Phase - Phase 16: interference math with per-level wavelength
 const Interference = (() => {
-  const WAVELENGTH = 300;   // pixels
+  const WAVELENGTH = 300;   // default wavelength (pixels)
   const THRESHOLD = 0.3;    // leftover strength at or below this = canceled
+
+  function wavelengthOf(rig) {
+    return rig.wavelength || WAVELENGTH;
+  }
 
   // Compute interference from the current splitter position
   function compute(rig) {
     const p = Rig.pathLengths(rig);
-    const delta = Math.abs(p.a - p.b);                 // path difference
-    const phase = (2 * Math.PI * delta) / WAVELENGTH;  // phase shift
-    const residual = Math.abs(Math.cos(phase / 2));    // 1 = full strength, 0 = fully canceled
+    const delta = Math.abs(p.a - p.b);                          // path difference
+    const phase = (2 * Math.PI * delta) / wavelengthOf(rig);    // phase shift
+    const residual = Math.abs(Math.cos(phase / 2));             // 1 = full strength, 0 = canceled
     return { delta, phase, residual, canceled: residual <= THRESHOLD };
   }
 
   // Splitter positions (0..1) where cancellation is perfect
   function sweetSpots(rig) {
+    const wl = wavelengthOf(rig);
     const spots = [];
     for (let k = 0; ; k++) {
-      const f = ((k + 0.5) * WAVELENGTH) / rig.length; // equals |2t - 1|
+      const f = ((k + 0.5) * wl) / rig.length; // equals |2t - 1|
       if (f > 0.9) break;
       spots.push(0.5 - f / 2, 0.5 + f / 2);
     }

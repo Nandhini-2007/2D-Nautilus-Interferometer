@@ -1,4 +1,4 @@
-// Trench Phase - Phase 15: gradients push the splitter and crush the hull
+// Trench Phase - Phase 16: per-level wavelength, escalation, context hints
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -20,8 +20,8 @@ const game = {
   interf: null,
   damage: null,
   gradients: null,
-  zone: null,                    // gradient the splitter is inside (or null)
-  push: { crush: 0, grip: 0 },   // result of the last Gradients.apply
+  zone: null,
+  push: { crush: 0, grip: 0 },
   lvl: null,
   result: null
 };
@@ -38,6 +38,7 @@ function startLevel(id) {
   game.cfg = cfg;
   game.rig = Rig.create(cfg.rig.x, cfg.rig.y, cfg.rig.length);
   game.rig.t = cfg.rig.startT;
+  game.rig.wavelength = cfg.wavelength || Interference.WAVELENGTH;
   game.ripples = Ripples.create(game.rig, cfg.ripples);
   game.interf = Interference.compute(game.rig);
   game.damage = Damage.create();
@@ -125,9 +126,9 @@ function update(dt) {
       Damage.crush(game.damage, dt, game.push.crush);
 
       game.interf = Interference.compute(game.rig);
+      Level.update(game.lvl, game.rig, game.ripples);   // applies the difficulty ramp
       Ripples.update(game.ripples, dt, game.interf, game.rig, onRippleHit);
       Damage.update(game.damage, dt);
-      Level.update(game.lvl, game.rig);
 
       if (Level.won(game.lvl, game.ripples)) endLevel(true);
       else if (Damage.dead(game.damage)) endLevel(false);
@@ -256,6 +257,13 @@ function renderHud() {
   text('LEAKED: ' + game.ripples.leaked, W - 30, 78, 12, '#ff6b7a', 'right');
 
   Damage.drawBar(ctx, game.damage, W - 230, 104, 200, 14);
+
+  // Escalation readout: ripple speed vs the level's starting speed
+  const base = game.cfg.ripples.speed;
+  if (game.ripples.speed > base * 1.01) {
+    text('Ripple speed +' + Math.round((game.ripples.speed / base - 1) * 100) + '%',
+         W - 30, 140, 12, '#ff9aa6', 'right');
+  }
 }
 
 // Whole game scene. Also drawn (frozen) behind the win/lose panel.
@@ -287,7 +295,9 @@ function renderScene() {
 function renderPlay() {
   renderScene();
 
-  Level.drawHint(ctx, Level.hint(game.lvl, game.interf, game.ripples), W, H - 52);
+  const high = Rig.chamberAt(game.rig, game.rig.t).state === 'high';
+  const extras = { zone: game.zone, push: game.push, high };
+  Level.drawHint(ctx, Level.hint(game.lvl, game.interf, game.ripples, extras), W, H - 52);
   Level.drawIntro(ctx, game.lvl, game.stateTime, W, H);
 
   const m = Input.mouse;
